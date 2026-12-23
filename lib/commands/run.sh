@@ -1,21 +1,28 @@
 # shellcheck shell=bash
 # scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
-# lib/commands/run.sh: default is Claude Code in the current repo.
-# SCC_HARDENED/SCC_ARGV are set by scc_take_flags.
-# shellcheck disable=SC2154
+# lib/commands/run.sh: the commands that start a session in this project.
 
 cmd_run() {
-  scc_take_flags "$@"
-  # A reserved subcommand landing here as the first arg usually means an scc
-  # flag preceded it (e.g. `scc --hardened yolo`), so it is being sent to Claude
-  # as a prompt instead of dispatched. Warn, but still pass it through.
-  if [ "${#SCC_ARGV[@]}" -gt 0 ]; then
-    case "${SCC_ARGV[0]}" in
-      yolo|shell|login|update|self-update|rebuild|build|profiles|trust|uninstall|init|help|version)
-        scc_warn "'${SCC_ARGV[0]}' looks like an scc subcommand but is being passed to Claude as a prompt. Put scc flags after it, e.g. 'scc ${SCC_ARGV[0]} --hardened'." ;;
-    esac
+  [[ ! -f .scc.conf ]] || scc_warn ".scc.conf is no longer used and can be deleted. Settings are in: scc setup"
+  scc_run_in_workspace off claude "$@"
+}
+
+cmd_yolo() { scc_run_in_workspace on claude --dangerously-skip-permissions "$@"; }
+
+cmd_shell() {
+  [[ $# -gt 0 ]] || set -- bash
+  scc_run_in_workspace off "$@"
+}
+
+# Claude's Remote Control: work stays here, you drive it from claude.ai/code or
+# the mobile app. It only makes outbound connections.
+cmd_remote() {
+  [[ -t 0 || "${1:-}" == --help ]] || scc_die "scc remote needs a terminal: Claude asks for confirmation the first time"
+  if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+    scc_warn "remote control needs a real login, so CLAUDE_CODE_OAUTH_TOKEN is not used for this run"
+    unset CLAUDE_CODE_OAUTH_TOKEN
   fi
-  scc_project_load
-  scc_apply_toolchains
-  scc_run_in_workspace "$(scc_firewall_mode off)" claude ${SCC_ARGV[@]+"${SCC_ARGV[@]}"}
+  [[ $# -gt 0 ]] || set -- --name "$(basename "$PWD")"
+  scc_info "open https://claude.ai/code or the Claude mobile app to continue. Keep this terminal open."
+  scc_run_in_workspace off claude remote-control "$@"
 }

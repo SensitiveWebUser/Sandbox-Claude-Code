@@ -1,19 +1,58 @@
 #!/usr/bin/env bash
-# Test stub for `docker`: never runs anything. `image inspect` succeeds (so the
-# launcher thinks the image exists and skips building). Every other invocation
-# records its full argument list to $SCC_DOCKER_LOG for assertions.
+# scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
+# A fake docker that keeps volumes and images as files under $SCC_STUB, so tests
+# can check what a command changed as well as what it ran.
+#   volumes/<name>  holds the dev.scc label      images   "<name> <kind> <id>" lines
+#   sessions        exists when one is open      fail     regex of calls that fail
+#   log             every call, one per line     run      last `docker run`, one arg per line
 set -eu
+S="${SCC_STUB:?}"
+mkdir -p "$S/volumes"; touch "$S/images"
+printf '%s\n' "$*" >> "$S/log"
+if [[ -f "$S/fail" ]] && grep -qE -- "$(<"$S/fail")" <<< "$*"; then echo "stub: failing: $*" >&2; exit 1; fi
+last="${*: -1}" all="$*"
 
-if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
-  exit 0
-fi
-
-# `volume ls`: return a couple of fake profiles for the profiles command test.
-if [[ "${1:-}" == "volume" && "${2:-}" == "ls" ]]; then
-  printf '%s\n' scc-home scc-home-work other-volume
-  exit 0
-fi
-
-: "${SCC_DOCKER_LOG:?SCC_DOCKER_LOG must be set}"
-printf '%s\n' "$@" > "$SCC_DOCKER_LOG"
-exit 0
+case "$1 ${2:-}" in
+  "volume inspect") [[ -f "$S/volumes/$last" ]] && cat "$S/volumes/$last" ;;
+  "volume create")  label="${4#dev.scc=}"; printf '%s\n' "$label" > "$S/volumes/$last"; echo "$last" ;;
+  "volume rm")      rm "$S/volumes/$last" ;;
+  "volume ls")
+    want="$(sed -n 's/.*label=dev.scc=\([a-z]*\).*/\1/p' <<< "$*")"
+    for f in "$S"/volumes/*; do
+      [[ -f "$f" ]] || continue
+      kind="$(<"$f")"
+      if [[ "$*" == *"label=dev.scc"* && -z "$kind" ]]; then continue; fi
+      if [[ -n "$want" && "$kind" != "$want" ]]; then continue; fi
+      basename "$f"
+    done ;;
+  "image inspect")
+    line="$(grep -m1 -F -- "$last " "$S/images")" || exit 1
+    read -r _ kind id <<< "$line"
+    case "$*" in *".Id"*) echo "sha256:$id" ;; *) [[ "$kind" == - ]] && echo || echo "$kind" ;; esac ;;
+  "image ls")
+    while read -r name kind id; do
+      case "$*" in
+        *"label=dev.scc"*)       [[ "$kind" != - ]] || continue ;;
+        *"reference="*)          ref="${all#*reference=}"; ref="${ref%% *}"; # shellcheck disable=SC2053  # docker matches a pattern too
+                                 [[ "$name" == $ref || "$name" == $ref:* ]] || continue ;;
+      esac
+      case "$*" in *".ID"*) echo "sha256:$id $name" ;; *) echo "$name" ;; esac
+    done < "$S/images" ;;
+  "image rm")
+    grep -vF -- "$last " "$S/images" > "$S/images.new" || true; mv "$S/images.new" "$S/images" ;;
+  "pull "*)  grep -qF "$last " "$S/images" || echo "$last image id-pulled" >> "$S/images" ;;
+  "build "*)
+    tag="${all#*-t }"; tag="${tag%% *}"
+    kind=image
+    if [[ "$last" == - ]]; then cat > "$S/dockerfile"; kind=extra; fi
+    echo "$tag $kind id-$tag" >> "$S/images" ;;
+  "ps "*)    if [[ -f "$S/sessions" && "$*" != *helper* ]]; then echo abc123; fi ;;
+  "info "*)
+    # Like Docker before 28.5: with --format, a stopped daemon still exits 0.
+    if [[ -f "$S/stopped" ]]; then echo "Cannot connect to the Docker daemon"; [[ "$*" == *--format* ]]; exit; fi
+    echo 29.0 ;;
+  "run "*)
+    printf '%s\n' "$@" > "$S/run"
+    printf '%s\n' "$0" > "$S/argv0"
+    case "$*" in *update-claude.sh*) echo "${SCC_STUB_CLAUDE:-2.1.1 2.1.2}" ;; esac ;;
+esac

@@ -1,0 +1,13 @@
+#!/bin/sh
+# scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
+# Create (if needed) and print the project's .scc/ folder, for files the user
+# should see. It ignores itself in git. The marker lets uninstall delete it, so a
+# .scc/ folder that was already in the project never gets one.
+set -eu
+dir="${SCC_PROJECT:-$PWD}/.scc"
+if [ ! -d "$dir" ]; then
+    mkdir "$dir"
+    printf '*\n' > "$dir/.gitignore"
+    : > "$dir/.made-by-scc"
+fi
+printf '%s\n' "$dir"
