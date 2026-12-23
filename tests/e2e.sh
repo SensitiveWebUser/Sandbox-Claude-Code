@@ -58,6 +58,10 @@ sandbox 'echo hi > made-inside; [ "$(id -u)" != 0 ]'
 [[ "$(stat -c %u made-inside)" == "$(id -u)" ]] || fail "files are not owned by the host user"
 pass "not root, and files belong to the host user"
 
+sandbox 'cat /etc/claude-code/CLAUDE.md >/dev/null && ls /etc/claude-code >/dev/null' || fail "the agent cannot read /etc/claude-code"
+if sandbox 'touch /etc/claude-code/x' 2>/dev/null; then fail "/etc/claude-code is writable"; fi
+pass "sandbox instructions are readable, not writable"
+
 sandbox '
   set -e
   node --version; npm --version; pnpm --version; bun --version; go version; dotnet --version

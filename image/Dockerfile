@@ -46,6 +46,8 @@ RUN groupadd --gid 1000 node \
 
 COPY --chmod=755 lib/ /usr/local/lib/scc/
 COPY --chmod=755 bin/ /usr/local/bin/
+# Created first: COPY would give a new directory the file's mode, and 644 locks the agent out.
+RUN install -d -m 755 /etc/claude-code
 COPY --chmod=644 CLAUDE.md /etc/claude-code/CLAUDE.md
 
 # PATH is what root gets, also with `docker exec`: nothing the agent can write.
