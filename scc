@@ -6,98 +6,71 @@
 # NOTICE: independent, UNOFFICIAL project, not affiliated with Anthropic and
 # does not own or control Claude Code. It runs Anthropic's official CLI unmodified.
 #
-# Thin dispatcher: locate lib/, load config, guard OS, route to a subcommand.
-# Run assembly is in lib/docker.sh. In-container setup in entrypoint.sh.
-# Resolved settings below are consumed by the sourced modules, so a static
-# check can't see their use across the dynamic source: silence SC2034.
-# shellcheck disable=SC2034
+# Thin dispatcher: load lib/, resolve settings, route to a command.
+# shellcheck disable=SC2034  # settings are consumed by the sourced modules
 set -euo pipefail
 
 SCC_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCC_DIR="${SCC_DIR:-$HOME/.scc}"
 
-# Prefer lib/ next to this script (running from the repo, no reinstall needed),
-# otherwise the installed copy under ~/.scc/lib.
-if [[ -d "$SCC_SELF/lib" ]]; then SCC_LIB="$SCC_SELF/lib"; else SCC_LIB="$SCC_DIR/lib"; fi
-[[ -d "$SCC_LIB" ]] \
-  || { echo "scc: cannot find lib/ (looked in $SCC_SELF/lib and $SCC_DIR/lib)" >&2; exit 1; }
+# Running from a checkout uses its own files, otherwise the installed ones.
+if [[ -d "$SCC_SELF/lib" && -d "$SCC_SELF/image" ]]; then SCC_ROOT_DIR="$SCC_SELF"; else SCC_ROOT_DIR="$SCC_DIR"; fi
+[[ -d "$SCC_ROOT_DIR/lib" ]] || { echo "scc: cannot find its files in $SCC_DIR, please reinstall" >&2; exit 1; }
+SCC_BUILD_DIR="$SCC_ROOT_DIR/image"
 
-# Build context for `docker build`: the repo if present, else installed files.
-if [[ -f "$SCC_SELF/Dockerfile" ]]; then SCC_BUILD_DIR="$SCC_SELF"; else SCC_BUILD_DIR="$SCC_DIR"; fi
-
-# Load modules, then every subcommand.
-# shellcheck disable=SC1090,SC1091
-for _m in ui common config firewall docker toolchains project; do . "$SCC_LIB/$_m.sh"; done
-# shellcheck disable=SC1090,SC1091
-for _c in "$SCC_LIB"/commands/*.sh; do . "$_c"; done
-unset _m _c
-
-# scc's own version, from the VERSION file shipped next to the launcher (repo)
-# or into ~/.scc by install.sh. Consumed by `scc version` and the help heading.
-if [[ -f "$SCC_SELF/VERSION" ]]; then SCC_VERSION_STR="$(scc_trim "$(<"$SCC_SELF/VERSION")")"
-elif [[ -f "$SCC_DIR/VERSION" ]]; then SCC_VERSION_STR="$(scc_trim "$(<"$SCC_DIR/VERSION")")"
-else SCC_VERSION_STR="unknown"; fi
-
-# Resolve settings: built-in defaults < config file < environment.
-scc_config_load
-
-# A leading global --profile NAME selects a separate home volume (so it is
-# resolved before VOLUME) and applies to every subcommand, including login.
-# Env/config give the default. A leading flag overrides.
-SCC_PROFILE="$(scc_resolve profile SCC_PROFILE "")"
-while true; do
-  case "${1:-}" in
-    --profile)   shift; [ $# -gt 0 ] || scc_die "--profile needs a name"; SCC_PROFILE="$1"; shift ;;
-    --profile=*) SCC_PROFILE="${1#*=}"; shift ;;
-    *)           break ;;
-  esac
+for _f in ui common config firewall integrations image volumes docker inventory; do
+  # shellcheck disable=SC1090
+  . "$SCC_ROOT_DIR/lib/$_f.sh"
 done
-if [[ -n "$SCC_PROFILE" && ! "$SCC_PROFILE" =~ ^[A-Za-z0-9_-]+$ ]]; then
-  scc_die "invalid profile name '$SCC_PROFILE' (letters, digits, - and _ only)"
+# shellcheck disable=SC1090
+for _f in "$SCC_ROOT_DIR"/lib/commands/*.sh; do . "$_f"; done
+unset _f
+
+SCC_VERSION_STR=unknown
+[[ ! -f "$SCC_ROOT_DIR/VERSION" ]] || SCC_VERSION_STR="$(scc_trim "$(<"$SCC_ROOT_DIR/VERSION")")"
+
+scc_config_load
+SCC_HARDENED=0
+SCC_PROFILE="$(scc_resolve profile SCC_PROFILE "")"
+scc_take_flags "$@"
+set -- ${SCC_ARGV[@]+"${SCC_ARGV[@]}"}
+
+# After `--` everything belongs to claude, even a word that is an scc command.
+cmd=run
+if [[ "$SCC_FLAGS_ENDED" == 0 ]]; then
+  case "${1:-}" in
+    yolo|shell|remote)
+      cmd="$1"; shift
+      # Flags work on either side of the command: scc yolo --hardened.
+      scc_take_flags "$@"
+      set -- ${SCC_ARGV[@]+"${SCC_ARGV[@]}"} ;;
+    setup|add|remove|login|update|reset|uninstall|doctor) cmd="$1"; shift ;;
+    help|-h|--help)       cmd=help ;;
+    version|--version|-V) cmd=version ;;
+    rebuild|build)        scc_die "'scc $1' is gone. To rebuild the image: scc update --build" ;;
+    self-update)          scc_die "'scc self-update' is gone, use: scc update" ;;
+    init|trust)           scc_die "'scc $1' and .scc.conf are gone, use: scc setup" ;;
+    profiles)             scc_die "'scc profiles' is gone, 'scc doctor' lists them" ;;
+  esac
 fi
 
-# Default image: the published GHCR image for this repo, lowercased as GHCR
-# requires. This gives the fast "pull, don't build" path out of the box;
-# scc_ensure_image falls back to a local build if the pull fails (private
-# package, offline, or a fork). Override with SCC_IMAGE or config `image`.
-SCC_DEFAULT_REPO="SensitiveWebUser/Sandbox-Claude-Code"
-_repo_lc="$(printf '%s' "${SCC_REPO:-$SCC_DEFAULT_REPO}" | tr '[:upper:]' '[:lower:]')"
-SCC_DEFAULT_IMAGE="ghcr.io/${_repo_lc}:latest"
-unset _repo_lc
+[[ -z "$SCC_PROFILE" || "$SCC_PROFILE" =~ ^[A-Za-z0-9_-]+$ ]] \
+  || scc_die "invalid profile name '$SCC_PROFILE' (letters, digits, - and _ only)"
 
+# The image is pinned to this scc version, so the two always match.
+SCC_DEFAULT_REPO="SensitiveWebUser/Sandbox-Claude-Code"
+SCC_DEFAULT_REPO_LC="$(printf '%s' "${SCC_REPO:-$SCC_DEFAULT_REPO}" | tr '[:upper:]' '[:lower:]')"
+SCC_DEFAULT_IMAGE="ghcr.io/$SCC_DEFAULT_REPO_LC:${SCC_VERSION_STR/unknown/2}"
 IMAGE="$(scc_resolve image SCC_IMAGE "$SCC_DEFAULT_IMAGE")"
 VOLUME="$(scc_resolve volume SCC_VOLUME "scc-home${SCC_PROFILE:+-$SCC_PROFILE}")"
 PIDS_LIMIT="$(scc_resolve pids_limit SCC_PIDS_LIMIT "2048")"
 EXTRA_DOMAINS="$(scc_resolve extra_domains FIREWALL_EXTRA_DOMAINS "")"
 EXTRA_DOCKER_ARGS="$(scc_resolve docker_args SCC_DOCKER_ARGS "")"
 
-cmd="${1:-}"
-
-# help and version need neither docker nor a supported OS.
 case "$cmd" in
-  help|-h|--help)       cmd_help; exit 0 ;;
-  version|--version|-V) printf 'scc %s\n' "$SCC_VERSION_STR"; exit 0 ;;
+  help|version) ;;
+  setup|uninstall|doctor) scc_guard_os ;;   # useful even when Docker is missing
+  *) scc_guard_os; scc_require_docker ;;
 esac
 
-scc_guard_os
-
-# uninstall removes files and (optionally) docker objects. It must run even
-# when docker is already gone, so it is exempt from the docker requirement.
-case "$cmd" in
-  uninstall)   shift; cmd_uninstall "$@"; exit 0 ;;
-  trust)       shift; cmd_trust "$@"; exit 0 ;;
-  init)        shift; cmd_init "$@"; exit 0 ;;
-  self-update) shift; cmd_self_update "$@"; exit 0 ;;
-esac
-
-scc_require_docker
-
-case "$cmd" in
-  profiles)       cmd_profiles ;;
-  rebuild|build)  cmd_rebuild ;;
-  update)         cmd_update ;;
-  login)          cmd_login ;;
-  shell)          shift; cmd_shell "$@" ;;
-  yolo)           shift; cmd_yolo "$@" ;;
-  *)              cmd_run "$@" ;;   # everything else passes straight to claude
-esac
+"cmd_$cmd" "$@"

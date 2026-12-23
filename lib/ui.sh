@@ -22,3 +22,11 @@ scc_info() { printf 'scc: %s\n' "$*" >&2; }
 
 scc_heading() { printf '%s%s%s\n' "$SCC_C_BOLD" "$*" "$SCC_C_RESET"; }
 scc_dim()     { printf '%s%s%s\n' "$SCC_C_DIM"  "$*" "$SCC_C_RESET"; }
+
+# Ask a yes/no question on the terminal. Anything but yes, or no input, is no.
+scc_confirm() {
+  local reply=""
+  printf 'scc: %s [y/N] ' "$1" >&2
+  read -r reply || true
+  case "$reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}

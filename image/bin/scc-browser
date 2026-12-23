@@ -1,0 +1,7 @@
+#!/bin/sh
+# scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
+# Run a Node script with the built-in Playwright and headless Chromium.
+#   scc-browser script.js        (the script can: require('playwright'))
+export PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+export NODE_PATH=/usr/local/lib/node_modules
+exec /usr/local/bin/node "$@"

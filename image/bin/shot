@@ -1,0 +1,4 @@
+#!/bin/sh
+# scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
+# Screenshot a page or local HTML file: shot <url|file> [name.png] [options]
+exec /usr/local/bin/scc-browser /usr/local/lib/scc/shot.js "$@"

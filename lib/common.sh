@@ -1,12 +1,9 @@
 # shellcheck shell=bash
 # scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
-#
-# lib/common.sh: small shared helpers. Sourcing has no side effects.
+# lib/common.sh: small shared helpers and safety guards.
 
-# Abort with a message.
 scc_die() { scc_err "$*"; exit 1; }
 
-# Trim leading/trailing whitespace.
 scc_trim() {
   local s="$1"
   s="${s#"${s%%[![:space:]]*}"}"
@@ -14,7 +11,7 @@ scc_trim() {
   printf '%s' "$s"
 }
 
-# Strip one layer of matching surrounding single or double quotes.
+# Strip one layer of matching quotes.
 scc_strip_quotes() {
   local s="$1"
   if [[ ${#s} -ge 2 && ( "$s" == \"*\" || "$s" == \'*\' ) ]]; then
@@ -23,93 +20,99 @@ scc_strip_quotes() {
   printf '%s' "$s"
 }
 
-# Membership test: scc_in_list <needle> <item>...
+# scc_in_list <needle> <item>...
 scc_in_list() {
-  local needle="$1"; shift
-  local item
+  local needle="$1" item; shift
   for item in "$@"; do [[ "$item" == "$needle" ]] && return 0; done
   return 1
 }
 
-# Fail early if docker is missing.
-scc_require_docker() {
-  scc_has docker \
-    || scc_die "docker not found. On Arch: sudo pacman -S docker docker-buildx"
+# scc_each_line <lines> <command...>: run the command once per non-empty line,
+# with the line as last argument. Goes on after a failure, and then fails.
+scc_each_line() {
+  local lines="$1" line rc=0; shift
+  while IFS= read -r line <&3; do
+    [[ -z "$line" ]] || "$@" "$line" || rc=1
+  done 3<<< "$lines"
+  return "$rc"
 }
 
-# Refuse unsupported OSes: Linux ok, macOS allowed but untested, native Windows
-# refused (use WSL2). Override with SCC_SKIP_OS_CHECK=1.
+# Normalize the usual spellings to on/off. Other values pass through lowercased.
+scc_switch() {
+  local v; v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$v" in
+    1|on|true|yes)     printf on ;;
+    0|off|false|no|"") printf off ;;
+    *)                 printf '%s' "$v" ;;
+  esac
+}
+
+scc_require_docker() {
+  scc_has docker \
+    || scc_die "docker not found. Install Docker Engine first: https://docs.docker.com/engine/install/"
+}
+
+# Linux is supported, macOS is allowed but untested, native Windows is refused.
 scc_guard_os() {
   [[ "${SCC_SKIP_OS_CHECK:-0}" == "1" ]] && return 0
   case "$(uname -s)" in
-    Linux) return 0 ;;
+    Linux) ;;
     Darwin)
-      scc_warn "macOS is not officially supported or tested. Docker Desktop remaps"
-      scc_warn "UIDs differently, so file ownership may be wrong. Proceeding anyway."
-      scc_warn "Silence this with SCC_SKIP_OS_CHECK=1."
-      return 0 ;;
+      scc_warn "macOS is not officially supported or tested, file ownership may be wrong."
+      scc_warn "Silence this with SCC_SKIP_OS_CHECK=1." ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
       scc_die "Windows is not supported. Install WSL2, then run scc inside a Linux distro." ;;
-    *)
-      scc_warn "unrecognized OS '$(uname -s)', proceeding unsupported."
-      return 0 ;;
+    *) scc_warn "unrecognized OS '$(uname -s)', proceeding unsupported." ;;
   esac
 }
 
-# Peel leading scc-level flags (e.g. --hardened) off a command's args. Sets
-# SCC_HARDENED and leaves the rest in the SCC_ARGV array. `--` ends scc flags.
-# shellcheck disable=SC2034  # these are consumed by sibling modules (docker.sh, commands, toolchains)
+# Peel scc's own flags off the front of the arguments and leave the rest in
+# SCC_ARGV. `--` ends them (SCC_FLAGS_ENDED=1), so claude can get any flag.
+# shellcheck disable=SC2034  # consumed by the dispatcher and commands
 scc_take_flags() {
-  SCC_HARDENED=0
-  SCC_SSH_AGENT=0
-  SCC_WITH=""
-  SCC_SCREENSHOTS=""
   SCC_ARGV=()
-  # Note: SCC_CLIPBOARD is NOT reset here, an explicit flag sets it (on|off),
-  # otherwise the env var / config / off default applies via scc_resolve.
-  while [ $# -gt 0 ]; do
+  SCC_FLAGS_ENDED=0
+  while [[ $# -gt 0 ]]; do
     case "$1" in
-      --hardened)      SCC_HARDENED=1; shift ;;
-      --ssh-agent)     SCC_SSH_AGENT=1; shift ;;
-      --with)          shift; [ $# -gt 0 ] || scc_die "--with needs a toolchain list"; SCC_WITH="$1"; shift ;;
-      --with=*)        SCC_WITH="${1#*=}"; shift ;;
-      --clipboard)     SCC_CLIPBOARD=on; shift ;;
-      --no-clipboard)  SCC_CLIPBOARD=off; shift ;;
-      --screenshots)   SCC_SCREENSHOTS=__default__; shift ;;
-      --screenshots=*) SCC_SCREENSHOTS="${1#*=}"; shift ;;
-      --)              shift; SCC_ARGV+=("$@"); break ;;
-      *)               SCC_ARGV+=("$@"); break ;;
+      --hardened)  SCC_HARDENED=1; shift ;;
+      --profile)   [[ $# -gt 1 ]] || scc_die "--profile needs a name"; SCC_PROFILE="$2"; shift 2 ;;
+      --profile=*) SCC_PROFILE="${1#*=}"; shift ;;
+      --with|--with=*)
+        scc_die "--with is gone: Node, Bun, .NET, Go, Rust, Python and gh are built in. For anything else: scc add <package>" ;;
+      --ssh-agent|--clipboard|--no-clipboard|--screenshots|--screenshots=*)
+        scc_die "${1%%=*} is now a remembered setting, choose it once with: scc setup" ;;
+      --) shift; SCC_FLAGS_ENDED=1; break ;;
+      *)  break ;;
     esac
   done
+  SCC_ARGV=("$@")
 }
 
-# Refuse to run the agent as root. scc passes the host UID/GID into the
-# container; if the host user is root that becomes uid 0 inside, running the
-# agent as root with the retained caps. Least privilege says don't. Override
-# with SCC_ALLOW_ROOT=1 (forwarded to the entrypoint, which enforces the same).
+# Host root would become uid 0 inside the container, with capabilities.
 scc_guard_not_root() {
-  [[ "${SCC_ALLOW_ROOT:-0}" == "1" ]] && return 0
-  [[ "$(id -u)" == "0" ]] \
-    && scc_die "refusing to run as root: the agent would run as uid 0 in the container with capabilities. Run scc as a normal user (override: SCC_ALLOW_ROOT=1)."
-  return 0
+  [[ "${SCC_ALLOW_ROOT:-0}" == "1" || "$(id -u)" != "0" ]] \
+    || scc_die "refusing to run as root: the agent would be root in the container. Use a normal user (override: SCC_ALLOW_ROOT=1)."
 }
 
-# True if a directory is safe for uninstall to rm -rf: never empty, $HOME, or
-# /, and it must actually look like an scc install (carry scc's own files), so
-# a stray SCC_DIR=$HOME can never wipe the home directory.
-scc_dir_is_scc_install() {
-  local d="$1"
-  [[ -n "$d" ]] || return 1
-  case "$d" in /|"$HOME"|"$HOME"/) return 1 ;; esac
-  [[ -f "$d/Dockerfile" || -d "$d/lib" || -f "$d/entrypoint.sh" ]]
+# Is the current directory the home directory, or one that contains it? Compares
+# real paths, since either may be reached through a symlink.
+scc_in_home_or_above() {
+  local here home
+  here="$(pwd -P)"
+  home="$(cd "$HOME" 2>/dev/null && pwd -P)" || home="$HOME"
+  [[ "$here" == / || "$home/" == "$here"/* ]]
 }
 
-# Refuse to mount $HOME or / into the sandbox.
 scc_guard_workdir() {
   [[ "${SCC_ALLOW_ANY_DIR:-0}" == "1" ]] && return 0
-  case "$PWD" in
-    "$HOME"|/)
-      scc_die "refusing to mount $PWD into the sandbox: cd into a project first (override: SCC_ALLOW_ANY_DIR=1)"
-      ;;
-  esac
+  ! scc_in_home_or_above \
+    || scc_die "refusing to share $PWD with the sandbox, it holds your home directory: cd into a project first (override: SCC_ALLOW_ANY_DIR=1)"
+  [[ "$PWD" != *:* ]] || scc_die "Docker cannot mount a path that contains ':', please rename $PWD"
+}
+
+# Is this directory safe for uninstall to delete? It must look like an scc
+# install, so a stray SCC_DIR=$HOME can never wipe the home directory.
+scc_dir_is_scc_install() {
+  case "$1" in ""|/|"$HOME"|"$HOME"/) return 1 ;; esac
+  [[ -f "$1/lib/common.sh" && ( -f "$1/image/Dockerfile" || -f "$1/Dockerfile" ) ]]
 }
