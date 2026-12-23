@@ -113,6 +113,7 @@ old_home() {
 }
 
 @test "a repeated 1.x move adds new chats and keeps newer files" {
+  command -v rsync >/dev/null || skip "rsync is not installed"
   old_home; echo old > "$O/.claude/settings.json"; touch -d '1 day ago' "$O/.claude/settings.json"
   echo newer > "$N/settings.json"
   run bash "$LIB/migrate-v1.sh" "$O" "$N"

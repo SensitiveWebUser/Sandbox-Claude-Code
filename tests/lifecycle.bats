@@ -124,7 +124,7 @@ fake_release() {
 @test "reset keeps the choice of profile, so you stay signed in" {
   mkdir -p "$CONFIG"; printf 'profile = work\npids_limit = 9\n' > "$CONFIG/config"
   run scc reset -y; run scc
-  ran scc-login-work:/home/node/.claude; not_ran 9
+  ran scc-login-work:/home/node/.claude; ran 2048   # pids_limit is back to its default
 }
 
 @test "reset moves a 1.x login to safety before deleting its volume" {
