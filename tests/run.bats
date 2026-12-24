@@ -161,6 +161,8 @@ x" ]
 @test "--hardened alone has the firewall, read-only, and a folder to run builds in" {
   run scc --hardened
   ran SCC_FIREWALL=1; ran --read-only; ran TMPDIR=/var/tmp
+  # Docker adds noexec by itself, and then nothing built there can run.
+  ran "/var/tmp:rw,exec,nosuid,nodev"; ran "/tmp:rw,nosuid,nodev,noexec"
 }
 
 @test "docker_args cannot switch the firewall off" {
