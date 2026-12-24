@@ -256,10 +256,11 @@ run_entrypoint() {
 run_firewall() {
   local tool
   fake iptables 'echo "v4 $*" >> "$LOG"'
-  for tool in ipset dig ip jq; do fake "$tool" ':'; done
-  fake jq 'echo 192.0.2.0/24'
+  for tool in dig ip; do fake "$tool" ':'; done
+  fake ipset 'echo "ipset $*" >> "$LOG"'
   # OPEN=1: the rules do not work. DOWN=1: nothing is reachable any more.
-  fake curl 'case "$*" in *example.com*) [ -n "$OPEN" ] || exit 7 ;; *//github.com*) [ -z "$DOWN" ] || exit 7 ;; esac'
+  # LIMITED=1: GitHub's API refuses, as it does on a shared address.
+  fake curl 'case "$*" in *example.com*) [ -n "$OPEN" ] || exit 7 ;; *//github.com*) [ -z "$DOWN" ] || exit 7 ;; *api.github.com*) [ -z "$LIMITED" ] || exit 22; echo "{\"git\":[\"192.0.2.0/24\"]}" ;; esac'
   fake grep "case \"\$*\" in *if_inet6*) exit $1 ;; esac; exec /usr/bin/grep \"\$@\""
   LOG="$T/log" PATH="$T/bin:$PATH" run bash "$LIB/init-firewall.sh"
 }
@@ -282,6 +283,26 @@ run_firewall() {
   OPEN=1 run_firewall 1; [ "$status" -ne 0 ]; [[ "$output" == *"NOT blocked"* ]]
   DOWN=1 run_firewall 1; [ "$status" -ne 0 ]; [[ "$output" == *"unreachable"* ]]
   FIREWALL_EXTRA_DOMAINS=a.b,example.com run_firewall 1; [ "$status" -ne 0 ]
+}
+
+@test "the firewall uses GitHub's saved addresses only when the current ones are refused" {
+  fake ip6tables ':'
+  local saved; saved="$(jq -r '.git[0]' "$LIB/github.json")"
+  run_firewall 1; [ "$status" -eq 0 ]
+  grep -qF 'ipset add scc-allow 192.0.2.0/24' "$T/log"
+  [ "$(grep -cF "ipset add scc-allow $saved " "$T/log")" = 0 ]
+  LIMITED=1 run_firewall 1; [ "$status" -eq 0 ]; [[ "$output" == *"saved in the image"* ]]
+  grep -qF "ipset add scc-allow $saved " "$T/log"
+  LIMITED=1 OPEN=1 run_firewall 1; [ "$status" -ne 0 ]
+}
+
+@test "the image has GitHub's SSH keys and addresses, and the build does not ask the API" {
+  local f="$LIB/github.json"
+  jq -r '.ssh_keys[] | "github.com " + .' "$f" > "$T/known"
+  ssh-keygen -lf "$T/known" | grep -qF 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU'
+  jq -e '[.git, .api, .web, .packages, .pages] | all(length > 0)
+    and (flatten | all(test("^[0-9]+([.][0-9]+){3}/([89]|[12][0-9]|3[0-2])$")))' "$f"
+  run grep -F api.github.com "$LIB/install-tools.sh"; [ "$status" -eq 1 ]
 }
 
 @test "DNS works on a network with Docker's own resolver, and only there" {

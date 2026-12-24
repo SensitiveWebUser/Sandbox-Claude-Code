@@ -52,7 +52,7 @@ fi
 # Resolve "latest" from where GitHub redirects to: no JSON, and no API rate limit.
 if [[ -z "${SCC_TARBALL_URL:-}" && "$SCC_VERSION" == "latest" ]]; then
   say "resolving latest release of $SCC_REPO ..."
-  LATEST="$(curl -fsSIL -o /dev/null -w '%{url_effective}' "https://github.com/$SCC_REPO/releases/latest")" \
+  LATEST="$(curl -fsSIL --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$SCC_REPO/releases/latest")" \
     || die "could not query the latest release of $SCC_REPO"
   [[ "$LATEST" == */tag/v* ]] || die "no releases found for $SCC_REPO"
   SCC_VERSION="${LATEST##*/}"
@@ -64,7 +64,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 say "downloading $TARBALL_URL"
-curl -fsSL "$TARBALL_URL" -o "$TMP/scc.tar.gz" || die "download failed"
+# This is run next, so a redirect must never lead to an unencrypted copy.
+curl -fsSL --proto-redir '=https' "$TARBALL_URL" -o "$TMP/scc.tar.gz" || die "download failed"
 
 if [[ -n "${SCC_SHA256:-}" ]]; then
   need sha256sum

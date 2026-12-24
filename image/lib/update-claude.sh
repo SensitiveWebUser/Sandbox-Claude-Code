@@ -24,7 +24,7 @@ exec 9> "$ROOT/.lock"
 flock -w 600 9 || die "another Claude Code update is still running"
 
 old="$(installed)"
-latest="$(curl -fsSL --max-time 15 "$LATEST_URL")" || die "could not reach downloads.claude.ai"
+latest="$(curl -fsSL --proto-redir '=https' --max-time 15 "$LATEST_URL")" || die "could not reach downloads.claude.ai"
 [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "unexpected answer from downloads.claude.ai"
 
 # A damaged install cannot update itself, so it is replaced.
@@ -32,7 +32,7 @@ broken=0
 if [[ "$old" != none ]] && ! "$BIN" --version >/dev/null 2>&1; then broken=1; fi
 
 if [[ "$old" == none || "$broken" == 1 ]]; then
-    curl -fsSL --max-time 60 https://claude.ai/install.sh -o "$SCRATCH/install.sh"
+    curl -fsSL --proto-redir '=https' --max-time 60 https://claude.ai/install.sh -o "$SCRATCH/install.sh"
     [[ "$broken" == 0 ]] || rm -f "$BIN" "${VERSIONS:?}/$old"
     bash "$SCRATCH/install.sh" latest >&2
 elif [[ "$old" != "$latest" ]]; then

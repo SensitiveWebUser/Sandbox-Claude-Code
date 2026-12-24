@@ -71,9 +71,9 @@ install_system() {
     apt-get install -y --no-install-recommends "${packages[@]}"
     ln -sf /usr/bin/fdfind /usr/local/bin/fd
 
-    # Known GitHub host keys, so a push over SSH never stops at a prompt.
-    curl -fsSL --retry 5 https://api.github.com/meta \
-        | jq -er '.ssh_keys[] | "github.com " + .' > /etc/ssh/ssh_known_hosts
+    # Known GitHub host keys, so a push over SSH never stops at a prompt. From a file,
+    # because GitHub's API refuses build machines that share a busy address.
+    jq -er '.ssh_keys[] | "github.com " + .' "$(dirname "$0")/github.json" > /etc/ssh/ssh_known_hosts
     printf 'Host *\n    StrictHostKeyChecking accept-new\n' > /etc/ssh/ssh_config.d/scc.conf
     finish_apt
     gosu nobody true
