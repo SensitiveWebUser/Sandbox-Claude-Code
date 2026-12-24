@@ -145,7 +145,7 @@ flowchart LR
 
 With it on, the sandbox reaches only Claude, GitHub, npm, PyPI, crates.io, Go modules, NuGet and your `extra_domains`. If it cannot start or cannot prove it works, the run stops. The list is in [`init-firewall.sh`](./image/lib/init-firewall.sh).
 
-It lowers the risk of data leaving, it does not remove it. GitHub and the package registries accept uploads, several of them share servers with other sites, and DNS lookups stay possible. Addresses are looked up once at start, so restart if an allowed host stops working in a long session.
+It lowers the risk of data leaving, it does not remove it. GitHub and the package registries accept uploads, several of them share servers with other sites, and DNS lookups stay possible. If GitHub does not give its current addresses, the list saved in the image is used, with a warning. Addresses are looked up once at start, so restart if an allowed host stops working in a long session.
 
 ### Honest limits
 
@@ -180,7 +180,7 @@ docker build -t scc:ci image && SCC_IMAGE=scc:ci bash tests/e2e.sh   # real cont
 
 The end-to-end test creates and deletes scc's real volumes, so it refuses to run on a machine where scc is in use.
 
-**Releasing:** run `scripts/bump-versions.sh` for new tool versions, set `VERSION`, commit, and push a matching `vX.Y.Z` tag. The workflow builds and tests the image for amd64 and arm64, publishes it, and creates the release.
+**Releasing:** run `scripts/bump-versions.sh` for new tool versions and GitHub's current keys and addresses, set `VERSION`, commit, and push a matching `vX.Y.Z` tag. The workflow builds and tests the image for amd64 and arm64, publishes it, and creates the release.
 
 Contributions follow the [CLA](./CLA.md). Build rules are in [AGENTS.md](./AGENTS.md).
 

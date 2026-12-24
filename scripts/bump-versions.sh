@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
 # Maintainer tool: rewrite image/versions.env with the newest releases and their
-# published checksums. Node and .NET use the newest LTS, the rest newest stable.
+# published checksums, and image/lib/github.json with GitHub's SSH keys and addresses. Node and .NET use the newest LTS, the rest newest stable.
 # Needs curl and jq. Review the diff, then release.
 set -euo pipefail
 
 OUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/image/versions.env"
-NEW="$(mktemp)"
-trap 'rm -f "$NEW"' EXIT
+GITHUB="$(dirname "$OUT")/lib/github.json"
+NEW="$(mktemp)"; NEW_GITHUB="$(mktemp)"
+trap 'rm -f "$NEW" "$NEW_GITHUB"' EXIT
 
 get() { curl -fsSL --retry 3 --max-time 60 "$1"; }
 die() { echo "bump-versions: $*" >&2; exit 1; }
@@ -81,5 +82,12 @@ put GH_VERSION "${gh#v}"
 put GH_SHA256_amd64 "$(sum_for "gh_${gh#v}_linux_amd64.tar.gz" <<< "$sums")"
 put GH_SHA256_arm64 "$(sum_for "gh_${gh#v}_linux_arm64.tar.gz" <<< "$sums")"
 
+# IPv4 only, like the firewall.
+get https://api.github.com/meta | jq -e '{ssh_keys} + ({git, api, web, packages, pages}
+  | map_values(map(select(contains(":") | not))))
+  | if all(.[]; length > 0) then . else error("empty list") end' > "$NEW_GITHUB" \
+  || die "GitHub's keys and addresses are incomplete"
+
+install -m 0644 "$NEW_GITHUB" "$GITHUB"
 install -m 0644 "$NEW" "$OUT"
 grep '_VERSION=' "$OUT"

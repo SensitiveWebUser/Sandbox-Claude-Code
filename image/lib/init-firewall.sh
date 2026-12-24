@@ -41,8 +41,12 @@ iptables -F
 ipset destroy scc-allow 2>/dev/null || true
 ipset create scc-allow hash:net family inet
 
-GH_META="$(curl -fsSL --max-time 15 https://api.github.com/meta)" \
-    || die "could not fetch GitHub's IP ranges"
+# GitHub limits this call per address, which a shared network uses up quickly. The
+# list from the image comes from the same place, it is only older.
+if ! GH_META="$(curl -fsSL --max-time 15 https://api.github.com/meta)"; then
+    echo "scc-firewall: warning: could not fetch GitHub's IP ranges, using the ones saved in the image" >&2
+    GH_META="$(cat "$(dirname "$0")/github.json")" || die "could not read GitHub's saved IP ranges"
+fi
 printf '%s' "$GH_META" \
     | jq -r '.git[]?, .api[]?, .web[]?, .packages[]?, .pages[]?' \
     | grep -v ':' \
