@@ -91,3 +91,18 @@ package() {  # $1=directory to fill
   PATH="$HOME/fake:$PATH" run bash "$SCC_ROOT/install.sh"
   [ "$status" -ne 0 ]; [ -z "$(ls "$HOME/.scc")" ]; [ -z "$(ls "$HOME/.local/bin")" ]
 }
+
+@test "a download that is run next never follows a redirect to plain http" {
+  local file lines
+  for file in install-remote.sh lib/commands/update.sh image/lib/update-claude.sh; do
+    lines="$(grep -E '^[^#]*curl -[a-zA-Z]*L' "$SCC_ROOT/$file")"
+    [ -n "$lines" ]
+    [ -z "$(grep -vF -- "--proto-redir '=https'" <<< "$lines")" ]
+  done
+}
+
+@test "the workflows pin every action to a commit and leave no token on disk" {
+  local dir="$SCC_ROOT/.github/workflows"
+  [ -z "$(grep -hE '^ *(- )?uses:' "$dir"/*.yml | grep -vE '@[0-9a-f]{40}( |$)')" ]
+  [ "$(cat "$dir"/*.yml | grep -c 'uses: actions/checkout@')" = "$(cat "$dir"/*.yml | grep -c 'persist-credentials: false')" ]
+}

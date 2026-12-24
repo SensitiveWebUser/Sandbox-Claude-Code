@@ -32,7 +32,7 @@ ENV DO_NOT_TRACK=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false
 
-COPY versions.env lib/install-tools.sh /usr/local/lib/scc/
+COPY versions.env lib/install-tools.sh lib/github.json /usr/local/lib/scc/
 RUN bash /usr/local/lib/scc/install-tools.sh system
 RUN --mount=type=cache,target=/var/cache/scc \
     bash /usr/local/lib/scc/install-tools.sh languages

@@ -27,7 +27,7 @@ scc_is_newer() {
 # Fetch the installer from the exact release tag, never from a moving branch.
 scc_install_release() {  # $1=repo $2=tag
   local tmp; tmp="$(mktemp -d)"
-  if curl -fsSL "https://raw.githubusercontent.com/$1/$2/install-remote.sh" -o "$tmp/install.sh" \
+  if curl -fsSL --proto-redir '=https' "https://raw.githubusercontent.com/$1/$2/install-remote.sh" -o "$tmp/install.sh" \
     && [[ -s "$tmp/install.sh" ]] \
     && SCC_REPO="$1" SCC_VERSION="$2" SCC_DIR="$SCC_DIR" BIN_DIR="$SCC_SELF" bash "$tmp/install.sh" >&2
   then rm -rf "$tmp"; else rm -rf "$tmp"; return 1; fi
