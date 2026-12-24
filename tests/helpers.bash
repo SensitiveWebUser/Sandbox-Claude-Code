@@ -31,7 +31,7 @@ scc() { bash "$SCC_ROOT/scc" "$@" < "${STDIN:-/dev/null}"; }
 
 # Assertions on the last `docker run`, one argument per line.
 ran()     { grep -qxF -- "$1" "$SCC_STUB/run"; }
-not_ran() { ! grep -qF -- "$1" "$SCC_STUB/run"; }
+not_ran() { [ -f "$SCC_STUB/run" ] && ! grep -qF -- "$1" "$SCC_STUB/run"; }
 logged()  { grep -qE -- "$1" "$SCC_STUB/log"; }
 not_logged() { [ ! -f "$SCC_STUB/log" ] || ! grep -qE -- "$1" "$SCC_STUB/log"; }
 

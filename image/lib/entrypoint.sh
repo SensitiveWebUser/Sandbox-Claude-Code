@@ -7,7 +7,7 @@ set -eu
 # The user's PATH and HOME point into volumes the agent can write. Root must never
 # run a program, or read a dotfile, that an earlier session planted there.
 USER_PATH="${SCC_USER_PATH:-$PATH}"
-USER_HOME="$HOME"
+USER_HOME="${SCC_USER_HOME:-$HOME}"
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 
@@ -27,23 +27,31 @@ fi
 # The launcher refuses this too. This copy covers running the image directly.
 [ "$TARGET_UID" != 0 ] || [ "${SCC_ALLOW_ROOT:-0}" = 1 ] \
     || die "refusing to run as uid 0 in the container (override: SCC_ALLOW_ROOT=1)"
+[ "$TARGET_UID" != 0 ] || [ "${SCC_FIREWALL:-0}" != 1 ] \
+    || die "the firewall cannot hold back an agent that runs as root"
+case "$TARGET_UID$TARGET_GID" in *[!0-9]*) die "HOST_UID and HOST_GID must be numbers" ;; esac
 
 # A read-only rootfs (--hardened) can't edit /etc/passwd, so use numeric ids.
 if touch /etc/.scc-rwtest 2>/dev/null; then
     rm -f /etc/.scc-rwtest
-    [ "$(id -g node)" = "$TARGET_GID" ] || groupmod -o -g "$TARGET_GID" node
-    [ "$(id -u node)" = "$TARGET_UID" ] || usermod -o -u "$TARGET_UID" node
+    # Not usermod: it also walks the whole home volume on every start, and fails
+    # when a file of another session disappears meanwhile.
+    sed -i "s/^node:x:[0-9]*:/node:x:$TARGET_GID:/" /etc/group
+    sed -i "s/^node:x:[0-9]*:[0-9]*:/node:x:$TARGET_UID:$TARGET_GID:/" /etc/passwd
     run_as=node
 else
     run_as="$TARGET_UID:$TARGET_GID"
 fi
 
 # One volume at a time (-xdev), inner one first. -h never follows the agent's
-# symlinks, and .gitconfig is a read-only mount from the host.
+# symlinks. The top folder comes last, so an interrupted run is repeated. A file
+# that cannot be changed, such as a read-only mount, must not stop every start.
 for dir in /home/node/.claude /home/node; do
     if [ -d "$dir" ] && [ "$(stat -c %u:%g "$dir")" != "$TARGET_UID:$TARGET_GID" ]; then
-        find "$dir" -xdev ! -path /home/node/.gitconfig \
-            -exec chown -h "$TARGET_UID:$TARGET_GID" {} +
+        find "$dir" -xdev -mindepth 1 -depth ! -path /home/node/.gitconfig \
+            -exec chown -h "$TARGET_UID:$TARGET_GID" {} + \
+            || echo "scc: some files in $dir keep their old owner, see above" >&2
+        chown -h "$TARGET_UID:$TARGET_GID" "$dir"
     fi
 done
 
@@ -63,4 +71,6 @@ if [ "${1:-}" = claude ] && [ ! -x /opt/claude/.local/bin/claude ]; then
 fi
 
 export PATH="$USER_PATH" HOME="$USER_HOME"
-exec /usr/sbin/gosu "$run_as" "$@"
+# gosu sets HOME from /etc/passwd, which does not know the uid when --hardened
+# kept that file read-only.
+exec /usr/sbin/gosu "$run_as" /usr/bin/env HOME="$USER_HOME" "$@"

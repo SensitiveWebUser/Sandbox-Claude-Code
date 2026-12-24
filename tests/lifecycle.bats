@@ -26,7 +26,7 @@ fake_release() {
   [ "$status" -eq 0 ]
   logged "^pull $IMAGE_NAME"; logged update-claude
   [[ "$output" == *"claude: 2.1.1 -> 2.1.2"* && "$output" == *"is the latest"* ]]
-  ! grep -q id-old "$SCC_STUB/images"; grep -q id-current "$SCC_STUB/images"
+  ! grep -q id-old "$SCC_STUB/images" || false; grep -q id-current "$SCC_STUB/images"
 }
 
 @test "update keeps the base image under your extra packages" {
@@ -49,12 +49,14 @@ fake_release() {
 }
 
 @test "update, reset and uninstall leave images the user built on scc's" {
+  fake_release v1.0.0
   echo "mycustom:1 image id-mine" >> "$SCC_STUB/images"
   run scc update; run scc reset -y; run scc uninstall -y
   [ "$status" -eq 0 ]; [ "$(<"$SCC_STUB/images")" = "mycustom:1 image id-mine" ]
 }
 
 @test "uninstall removes an image scc built under another name" {
+  fake_release v1.0.0
   SCC_IMAGE=mine:1 run scc update --build
   grep -q mine:1 "$SCC_STUB/images"
   run scc uninstall -y
@@ -70,7 +72,7 @@ fake_release() {
 @test "a final release is newer than its release candidates" {
   newer() { bash -c '. "$1/lib/commands/update.sh"; scc_is_newer "$2" "$3"' _ "$SCC_ROOT" "$1" "$2"; }
   newer 2.0.0 2.0.0-rc1; newer 2.0.0-rc2 2.0.0-rc1; newer 2.0.10 2.0.9; newer 2.1.0-rc1 2.0.0
-  ! newer 2.0.0-rc1 2.0.0; ! newer 2.0.0 2.0.0; ! newer 1.9.0 2.0.0-rc1
+  ! newer 2.0.0-rc1 2.0.0 || false; ! newer 2.0.0 2.0.0 || false; ! newer 1.9.0 2.0.0-rc1 || false
 }
 
 @test "update --check changes nothing and never offers a downgrade" {
@@ -107,7 +109,7 @@ fake_release() {
   [ ! -e "$SCC_STUB/volumes/scc-home" ]
   [ -e "$SCC_STUB/volumes/scc-login" ]; [ -e "$SCC_STUB/volumes/scc-claude" ]
   [ ! -e "$CONFIG/packages" ]; [ ! -e "$CONFIG/config" ]; [ ! -e "$CONFIG/projects" ]
-  ! grep -q scc-extra "$SCC_STUB/images"; grep -q id-current "$SCC_STUB/images"
+  ! grep -q scc-extra "$SCC_STUB/images" || false; grep -q id-current "$SCC_STUB/images"
   not_logged clear-login
 }
 
@@ -130,7 +132,7 @@ fake_release() {
 @test "reset moves a 1.x login to safety before deleting its volume" {
   echo > "$SCC_STUB/volumes/scc-home-work"; : > "$STATE/migrated-scc-home-work"
   run scc reset -y
-  [ "$status" -eq 0 ]; logged 'migrate-v1|scc-login-work:/mnt/login'
+  [ "$status" -eq 0 ]; logged 'scc-home-work:/mnt/home -v scc-login-work:/mnt/login .*migrate-v1'
   [ ! -e "$SCC_STUB/volumes/scc-home-work" ]; [ -e "$SCC_STUB/volumes/scc-login-work" ]
 }
 
@@ -222,4 +224,94 @@ fake_release() {
   echo 'SCC_FIREWALL=1' > "$SCC_STUB/fail"
   run scc doctor
   [ "$status" -ne 0 ]; [[ "$output" == *"FIX"*"firewall"* ]]
+}
+
+@test "update leaves an image the user built and selected" {
+  fake_release v1.0.0; echo "mine:1 image id-mine" >> "$SCC_STUB/images"
+  SCC_IMAGE=mine:1 run scc update
+  [ "$status" -eq 0 ]; not_logged '^build'; [[ "$output" == *"your own build"* ]]
+}
+
+@test "update rebuilds a local image that scc built" {
+  fake_release v1.0.0
+  SCC_IMAGE=mine:1 run scc update --build; : > "$SCC_STUB/log"
+  SCC_IMAGE=mine:1 run scc update
+  [ "$status" -eq 0 ]; logged '^build .*-t mine:1'
+}
+
+@test "reset without a yes does not move 1.x data either" {
+  echo > "$SCC_STUB/volumes/scc-home-work"
+  run scc reset
+  [ "$status" -ne 0 ]; not_logged migrate-v1
+}
+
+@test "an empty line in the list of own builds matches no one's image" {
+  fake_release v1.0.0; echo > "$STATE/built-locally"; echo "my/tools:1 image id-mine" >> "$SCC_STUB/images"
+  run scc update; run scc uninstall -y
+  [ "$status" -eq 0 ]; [ "$(<"$SCC_STUB/images")" = "my/tools:1 image id-mine" ]
+}
+
+@test "a build that Docker did not keep is an error, and is not recorded" {
+  fake_release v1.0.0; echo 'image inspect --format {{.Id}} gone:1' > "$SCC_STUB/fail"
+  SCC_IMAGE=gone:1 run scc update --build
+  [ "$status" -ne 0 ]; [[ "$output" == *"did not keep"* ]]; [ ! -s "$STATE/built-locally" ]
+}
+
+@test "a failed first build does not claim a working image" {
+  fake_release v1.0.0; echo '^build' > "$SCC_STUB/fail"; : > "$SCC_STUB/images"
+  run scc update --build; [ "$status" -ne 0 ]; [[ "$output" != *"still works"* ]]
+}
+
+@test "uninstall removes its own launcher, never another program called scc" {
+  mkdir "$HOME/go"; printf '#!/bin/sh\n' > "$HOME/go/scc"; chmod +x "$HOME/go/scc"; : > "$HOME/bin/scc.new"
+  PATH="$HOME/go:$PATH" run scc uninstall -y
+  [ "$status" -eq 0 ]; [ -e "$HOME/go/scc" ]; [ ! -e "$HOME/bin/scc" ]; [ ! -e "$HOME/bin/scc.new" ]
+}
+
+@test "reset and uninstall stop when Docker cannot list the volumes" {
+  echo '^volume ls' > "$SCC_STUB/fail"
+  run scc reset -y; [ "$status" -ne 0 ]
+  run scc uninstall -y; [ "$status" -ne 0 ]
+  [ -e "$SCC_STUB/volumes/scc-login" ]; [ -x "$HOME/bin/scc" ]
+}
+
+@test "a .scc folder that cannot be deleted does not block uninstall" {
+  [ "$(id -u)" != 0 ] || skip "needs a normal user"
+  run scc; mkdir "$PROJECT/.scc"; : > "$PROJECT/.scc/.made-by-scc"; chmod 555 "$PROJECT/.scc"
+  run scc uninstall -y; chmod 755 "$PROJECT/.scc"
+  [ "$status" -eq 0 ]; [[ "$output" == *"Delete them yourself"* ]]; [ ! -e "$HOME/bin/scc" ]
+}
+
+@test "volumes that only look like scc's are left alone" {
+  echo > "$SCC_STUB/volumes/scc-login-backup"; echo > "$SCC_STUB/volumes/scc-claude-notes"
+  run scc uninstall -y
+  [ "$(ls "$SCC_STUB/volumes" | tr '\n' ' ')" = "scc-claude-notes scc-login-backup " ]
+}
+
+@test "volumes without a label are found by scc's own names, and marked in the list" {
+  local v; for v in scc-login scc-claude scc-home-work scc-login-work mybox mybox-login; do echo > "$SCC_STUB/volumes/$v"; done
+  : > "$STATE/migrated-mybox"
+  run scc uninstall -y
+  [ "$status" -eq 0 ]; [ -z "$(ls "$SCC_STUB/volumes")" ]
+  [[ "$output" == *"mybox  (no scc label"* && "$output" != *"scc-home  (no"* ]]
+}
+
+@test "uninstall from a checkout finds a launcher installed elsewhere, and keeps the checkout" {
+  mkdir -p "$HOME/src"; cp -R "$SCC_ROOT"/{scc,VERSION,lib,image} "$HOME/src/"
+  run bash "$HOME/src/scc" uninstall -y
+  [ "$status" -eq 0 ]; [ ! -e "$HOME/bin/scc" ]; [ -e "$HOME/src/scc" ]
+}
+
+@test "reset keeps the default image, and says when chats go too" {
+  echo "team/scc:1 image id-team" >> "$SCC_STUB/images"; mkdir -p "$CONFIG"; echo 'image = team/scc:1' > "$CONFIG/config"
+  run scc reset --chats
+  [ "$status" -ne 0 ]; [[ "$output" == *"chats, settings and plugins"* ]]
+  run scc reset -y; grep -q id-current "$SCC_STUB/images"
+}
+
+@test "a helper that finishes on its own does not stop reset" {
+  mkdir "$HOME/bin2"
+  printf '#!/bin/bash\ncase "$*" in "ps "*helper*) echo h1; exit ;; "stop "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$BATS_TEST_DIRNAME/stubs/docker" > "$HOME/bin2/docker"; chmod +x "$HOME/bin2/docker"
+  PATH="$HOME/bin2:$PATH" run scc reset -y; [ "$status" -eq 0 ]
 }

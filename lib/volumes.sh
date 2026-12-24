@@ -77,11 +77,11 @@ scc_ensure_volumes() {
 # The part of docker_args a download may need, into NETWORK_ARGS. Only this part,
 # because the update container must not get the user's mounts or secrets.
 scc_network_args() {
-  # shellcheck disable=SC2206  # word splitting is the point
-  local words=($EXTRA_DOCKER_ARGS) i=0 word next
+  local i=0 word next
+  scc_split "$EXTRA_DOCKER_ARGS"
   NETWORK_ARGS=()
-  while [[ $i -lt ${#words[@]} ]]; do
-    word="${words[$i]}" next="${words[$((i + 1))]:-}"
+  while [[ $i -lt ${#SCC_WORDS[@]} ]]; do
+    word="${SCC_WORDS[$i]}" next="${SCC_WORDS[$((i + 1))]:-}"
     case "$word" in
       --dns=*|--dns-search=*|--dns-option=*|--network=*|--net=*|--add-host=*) NETWORK_ARGS+=("$word") ;;
       --dns|--dns-search|--dns-option|--network|--net|--add-host) NETWORK_ARGS+=("$word" "$next"); i=$((i + 1)) ;;
@@ -119,6 +119,9 @@ scc_ensure_claude() {
     return 0
   fi
 
+  # From another Docker, or from before the volume was deleted. Left in place it
+  # would make an interrupted download look finished.
+  scc_unmark claude-checked
   scc_info "installing Claude Code with Anthropic's installer (once, about 330 MB)"
   scc_ensure_volume "$SCC_CLAUDE_VOLUME" claude
   # If another scc is already installing, this waits for its lock.

@@ -64,7 +64,9 @@ scc_github_args() {
   export GH_TOKEN="$token"
   ARGS+=(-e GH_TOKEN)   # by name, so the token never shows in a process list
   # $token is not expanded here: git runs gh, which reads GH_TOKEN.
-  SCC_GIT_CONFIG+=('credential.https://github.com.helper=!gh auth git-credential')
+  # The empty one first drops the helpers from ~/.gitconfig. `store` would write
+  # the token into the home volume, where every later session can read it.
+  SCC_GIT_CONFIG+=('credential.https://github.com.helper=' 'credential.https://github.com.helper=!gh auth git-credential')
   scc_info "github: your gh token is available in the sandbox"
 }
 
@@ -100,6 +102,12 @@ scc_screenshots_args() {
     on)  if [[ "$(uname -s)" == Darwin ]]; then dir="$HOME/Desktop"; else dir="$HOME/Pictures"; fi ;;
   esac
   dir="${dir/#\~/$HOME}"
+  if scc_holds_home "$dir"; then
+    scc_warn "screenshots: not sharing '$dir', it holds your home directory. Choose a folder with: scc setup"
+    return 0
+  fi
+  # Already shared as the project, and Docker refuses to mount a path twice.
+  [[ "$(cd "$dir" 2>/dev/null && pwd)" != "$PWD" ]] || return 0
   if [[ -d "$dir" ]]; then
     ARGS+=(-v "$dir:$dir:ro")
     scc_info "screenshots: $dir is readable in the sandbox"

@@ -72,6 +72,8 @@ sandbox '
   done' || fail "a built-in tool is missing"
 sandbox 'bash -lc "command -v go cargo dotnet claude"' >/dev/null || fail "login shells lose the tools"
 [[ "$(docker run --rm --entrypoint sh "$IMAGE" -c 'echo "$PATH"')" != *home* ]] || fail "root's PATH has agent-writable folders"
+[[ -z "$(docker run --rm --user 0 --entrypoint find "$IMAGE" / -xdev -perm /6000 -type f)" ]] || fail "the image has setuid programs"
+[[ "$(docker run --rm --entrypoint sh "$IMAGE" -c 'echo "$HOME"')" == /root ]] || fail "root's HOME is agent-writable"
 pass "every built-in language and tool is there, telemetry off"
 
 sandbox '
@@ -114,11 +116,14 @@ sandbox 'rm -r ~/.local/bin'
 unset SCC_FIREWALL
 pass "planted programs are not used by the root setup"
 
-scc --hardened shell bash -c 'claude --version && ! touch /usr/x 2>/dev/null' < /dev/null || fail "--hardened"
+# touch would fail on a writable system too, because the agent is not root.
+scc --hardened shell bash -c '
+  set -e; claude --version; grep -qE "^[^ ]+ / [^ ]+ ro[, ]" /proc/mounts; [ "$HOME" = /home/node ]; touch ~/hardened
+  mkdir /tmp/g; cd /tmp/g; printf "package main\nfunc main(){}" > a.go; go run a.go' < /dev/null || fail "--hardened"
 pass "--hardened runs with a read-only system"
 
 scc add cowsay
-sandbox 'test -x /usr/games/cowsay && ! sudo -n true 2>/dev/null' || fail "scc add"
+sandbox 'test -x /usr/games/cowsay && ! command -v sudo' || fail "scc add"
 scc yolo --version < /dev/null | grep -qE '^[0-9]+\.' || fail "yolo with an extra package"
 pass "scc add works, with the firewall too"
 

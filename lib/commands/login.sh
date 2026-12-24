@@ -4,5 +4,6 @@
 
 cmd_login() {
   scc_prepare
-  scc_login "$@"
+  local mode; mode="$(scc_firewall_mode off)"
+  scc_login "$mode" "$@"
 }

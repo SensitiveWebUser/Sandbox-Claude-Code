@@ -9,6 +9,9 @@
 # Thin dispatcher: load lib/, resolve settings, route to a command.
 # shellcheck disable=SC2034  # settings are consumed by the sourced modules
 set -euo pipefail
+# Bash goes on after a child that handled Ctrl-C itself, as docker does. In
+# uninstall that would mean deleting the next thing.
+trap 'exit 130' INT
 
 SCC_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCC_DIR="${SCC_DIR:-$HOME/.scc}"
@@ -39,12 +42,12 @@ set -- ${SCC_ARGV[@]+"${SCC_ARGV[@]}"}
 cmd=run
 if [[ "$SCC_FLAGS_ENDED" == 0 ]]; then
   case "${1:-}" in
-    yolo|shell|remote)
+    yolo|shell|remote|login)
       cmd="$1"; shift
       # Flags work on either side of the command: scc yolo --hardened.
       scc_take_flags "$@"
       set -- ${SCC_ARGV[@]+"${SCC_ARGV[@]}"} ;;
-    setup|add|remove|login|update|reset|uninstall|doctor) cmd="$1"; shift ;;
+    setup|add|remove|update|reset|uninstall|doctor) cmd="$1"; shift ;;
     help|-h|--help)       cmd=help ;;
     version|--version|-V) cmd=version ;;
     rebuild|build)        scc_die "'scc $1' is gone. To rebuild the image: scc update --build" ;;
@@ -61,6 +64,17 @@ fi
 SCC_DEFAULT_REPO="SensitiveWebUser/Sandbox-Claude-Code"
 SCC_DEFAULT_REPO_LC="$(printf '%s' "${SCC_REPO:-$SCC_DEFAULT_REPO}" | tr '[:upper:]' '[:lower:]')"
 SCC_DEFAULT_IMAGE="ghcr.io/$SCC_DEFAULT_REPO_LC:${SCC_VERSION_STR/unknown/2}"
+# A volume of your own wins over the profile. Quietly using the wrong login would
+# be worse than stopping.
+if [[ -n "$SCC_PROFILE" && -n "$(scc_resolve volume SCC_VOLUME "")" ]]; then
+  case "$cmd" in
+    help|version|uninstall) ;;
+    *)
+      [[ "$SCC_PROFILE" == "${SCC_CFG_profile:-}" ]] \
+        || scc_die "a 'volume' is set, so profile '$SCC_PROFILE' would not be used. Remove 'volume' from $SCC_CONFIG_FILE (or SCC_VOLUME) first."
+      scc_warn "both 'volume' and 'profile' are set in $SCC_CONFIG_FILE, using the volume" ;;
+  esac
+fi
 IMAGE="$(scc_resolve image SCC_IMAGE "$SCC_DEFAULT_IMAGE")"
 VOLUME="$(scc_resolve volume SCC_VOLUME "scc-home${SCC_PROFILE:+-$SCC_PROFILE}")"
 PIDS_LIMIT="$(scc_resolve pids_limit SCC_PIDS_LIMIT "2048")"

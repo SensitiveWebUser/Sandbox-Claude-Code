@@ -2,11 +2,7 @@
 # scc: source-available under PolyForm Noncommercial 1.0.0 (see LICENSE).
 # lib/commands/run.sh: the commands that start a session in this project.
 
-cmd_run() {
-  [[ ! -f .scc.conf ]] || scc_warn ".scc.conf is no longer used and can be deleted. Settings are in: scc setup"
-  scc_run_in_workspace off claude "$@"
-}
-
+cmd_run()  { scc_run_in_workspace off claude "$@"; }
 cmd_yolo() { scc_run_in_workspace on claude --dangerously-skip-permissions "$@"; }
 
 cmd_shell() {

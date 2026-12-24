@@ -44,7 +44,7 @@ cmd_uninstall() {
     esac
   done
 
-  local volumes="" images="" folders launcher built=0
+  local volumes="" images="" folders launcher found built=0
   if [[ "$use_docker" == 1 ]]; then
     docker info >/dev/null 2>&1 \
       || scc_die "Docker is not reachable, so scc's data can't be removed. Start it and retry, or use --skip-docker to remove only the files."
@@ -54,11 +54,19 @@ cmd_uninstall() {
     if scc_marked built-locally || [[ -e "$SCC_PACKAGES_FILE" ]]; then built=1; fi
   fi
   folders="$(scc_output_folders)"
-  launcher="$(command -v scc 2>/dev/null || true)"
-  [[ -n "$launcher" ]] || launcher="${BIN_DIR:-$HOME/.local/bin}/scc"
+  # Not whatever `scc` is in PATH: other programs have that name too.
+  launcher="$SCC_SELF/scc"
+  if [[ "$SCC_SELF" == "$SCC_ROOT_DIR" ]]; then   # a checkout, which stays
+    launcher="${BIN_DIR:-$HOME/.local/bin}/scc"
+    if [[ ! -e "$launcher" ]] && found="$(command -v scc)" && scc_is_ours "$found" \
+      && [[ ! -d "$(dirname "$found")/image" ]]; then launcher="$found"; fi
+  fi
+  if [[ -e "$launcher" ]] && ! scc_is_ours "$launcher"; then
+    scc_warn "leaving $launcher alone, it is another program"; launcher=""
+  fi
 
   scc_heading "scc uninstall will remove:"
-  scc_each_line "$volumes" printf '  volume:   %s\n'
+  scc_each_line "$volumes" scc_describe_volume '  volume:   %s\n'
   scc_each_line "$(cut -d' ' -f2- <<< "$images")" printf '  image:    %s\n'
   scc_each_line "$folders" printf '  output:   %s\n'
   [[ ! -d "$SCC_CONFIG_DIR" ]] || echo "  settings: $SCC_CONFIG_DIR"
@@ -66,7 +74,7 @@ cmd_uninstall() {
   [[ ! -d "$SCC_STATE_DIR" ]]  || echo "  state:    $SCC_STATE_DIR"
   if scc_dir_is_scc_install "$SCC_DIR"; then echo "  program:  $SCC_DIR"
   elif [[ -d "$SCC_DIR" ]]; then scc_warn "leaving $SCC_DIR alone, it does not look like an scc install"; fi
-  [[ ! -e "$launcher" ]] || echo "  program:  $launcher"
+  [[ -z "$launcher" || ! -e "$launcher" ]] || echo "  program:  $launcher"
   scc_dim "This includes your Claude login and chats in scc. Your projects stay."
   [[ "$yes" == 1 ]] || scc_confirm "remove all of it?" || scc_die "cancelled, nothing was removed"
 
@@ -76,11 +84,11 @@ cmd_uninstall() {
   scc_each_line "$volumes" scc_uninstall_volume || failed=1
   [[ "$failed" == 0 ]] || scc_die "some Docker data could not be removed (see above). scc is still installed, so you can retry."
 
-  scc_each_line "$folders" rm -rf --
+  scc_each_line "$folders" rm -rf -- || scc_warn "some .scc/ folders could not be removed, see above. Delete them yourself."
   rm -rf "${SCC_CONFIG_DIR:?}" "${SCC_STATE_DIR:?}"
   rm -f "$SCC_CONFIG_FILE"
   if scc_dir_is_scc_install "$SCC_DIR"; then rm -rf "${SCC_DIR:?}"; fi
-  rm -f "$launcher"
+  [[ -z "$launcher" ]] || rm -f "$launcher" "$launcher.new"
 
   [[ "$built" == 0 ]] \
     || scc_info "Docker may still cache image build steps. To clear that cache for all your projects: docker builder prune"

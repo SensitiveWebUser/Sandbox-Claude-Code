@@ -26,11 +26,15 @@ scc_base_args() {
   # A terminal only when both ends are one, so `scc -p ... > file` stays clean.
   if [[ -t 0 && -t 1 ]]; then ARGS+=(-it); else ARGS+=(-i); fi
   if [[ "$1" == firewall ]]; then
-    ARGS+=(-e SCC_FIREWALL=1 -e "FIREWALL_EXTRA_DOMAINS=$EXTRA_DOMAINS"
+    ARGS+=(-e "FIREWALL_EXTRA_DOMAINS=$EXTRA_DOMAINS"
            --cap-add NET_ADMIN --cap-add NET_RAW)
+    # Root in the container keeps those two, and could just remove the rules.
+    [[ "$(id -u)" != 0 ]] \
+      || scc_die "the firewall cannot hold back an agent that runs as root. Use a normal user, or firewall=off without --hardened."
   fi
   if [[ "${SCC_HARDENED:-0}" == 1 ]]; then
-    ARGS+=(--read-only
+    # Go and cargo run what they build in the temporary folder, and /tmp is noexec.
+    ARGS+=(--read-only -e TMPDIR=/var/tmp
            --tmpfs "/tmp:rw,nosuid,nodev,noexec"
            --tmpfs "/var/tmp:rw,nosuid,nodev"
            --tmpfs "/run:rw,nosuid,nodev")
@@ -38,18 +42,19 @@ scc_base_args() {
   if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then ARGS+=(-e CLAUDE_CODE_OAUTH_TOKEN); fi
   if [[ "${SCC_ALLOW_ROOT:-0}" == 1 ]]; then ARGS+=(-e SCC_ALLOW_ROOT=1); fi
   scc_extra_docker_args "$1"
+  # Last, because Docker lets a later -e win.
+  if [[ "$1" == firewall ]]; then ARGS+=(-e SCC_FIREWALL=1); fi
 }
 
 # The user's own docker_args. $1 = firewall|open.
 scc_extra_docker_args() {
   [[ -n "$EXTRA_DOCKER_ARGS" ]] || return 0
-  # shellcheck disable=SC2206  # word splitting is the point
-  local extra=($EXTRA_DOCKER_ARGS)
+  scc_split "$EXTRA_DOCKER_ARGS"
   # With host networking the firewall script would rewrite the host's iptables.
-  if [[ "$1" == firewall && " ${extra[*]} " =~ \ --net(work)?[=\ ](name=)?host[\ ,] ]]; then
+  if [[ "$1" == firewall && " ${SCC_WORDS[*]-} " =~ \ --net(work)?[=\ ](name=)?host[\ ,] ]]; then
     scc_die "docker_args uses host networking, and the firewall would change this machine's own rules. Remove it, or use firewall=off."
   fi
-  ARGS+=(${extra[@]+"${extra[@]}"})
+  ARGS+=(${SCC_WORDS[@]+"${SCC_WORDS[@]}"})
 }
 
 # Share only the current directory, at the same path as on the host.
@@ -86,21 +91,32 @@ scc_exec_docker() {
 
 # Everything that must exist before a container can start.
 scc_prepare() {
+  scc_guard_not_root
   scc_prepare_image
   scc_ensure_volumes
   scc_ensure_claude
+}
+
+# A 1.x project file could turn the firewall on, so say when that is lost.
+scc_warn_old_project_file() {  # $1=firewall|open
+  [[ -f .scc.conf ]] || return 0
+  scc_warn ".scc.conf is no longer used and can be deleted. Settings are in: scc setup"
+  if [[ "$1" == open ]] && grep -qE '^[[:space:]]*firewall[[:space:]]*=' .scc.conf; then
+    scc_warn "its firewall setting has no effect, the network is open. To turn the firewall on here: scc setup firewall=on"
+  fi
 }
 
 # scc_run_in_workspace <on|off firewall default> <command...>
 scc_run_in_workspace() {
   local mode; mode="$(scc_firewall_mode "$1")"; shift
   scc_guard_workdir
+  scc_warn_old_project_file "$mode"
   scc_prepare
   # Only when the user can see it, not with the output going to a file.
   if [[ "$1" == claude && -t 0 && -t 1 && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]] \
     && scc_marked "new-$(scc_login_volume)"; then
     scc_info "first run, so let's sign in"
-    if ! scc_login; then
+    if ! scc_login "$mode"; then
       scc_unmark "new-$(scc_login_volume)"
       scc_warn "sign-in did not finish, you can retry any time with: scc login"
     fi
@@ -108,12 +124,17 @@ scc_run_in_workspace() {
   scc_base_args "$mode"
   scc_workspace_args
   scc_remember_project
+  scc_guard_workdir_unchanged
   scc_exec_docker "${ARGS[@]}" "$IMAGE" "$@"
 }
 
-# Host networking lets the browser reach Claude's localhost sign-in callback.
+# On the sandbox's own network, never the host's: programs an earlier session left
+# in the volumes can run here too. So the browser cannot call back, and Claude asks
+# for a code to paste instead. $1 = firewall|open.
 scc_login() {
-  scc_base_args open
-  docker run "${ARGS[@]}" --network host "$IMAGE" claude auth login "$@" || return 1
+  local mode="$1" arg; shift
+  scc_base_args "$mode"
+  docker run "${ARGS[@]}" "$IMAGE" claude auth login "$@" || return 1
+  for arg in "$@"; do case "$arg" in -h|--help) return 0 ;; esac; done
   scc_unmark "new-$(scc_login_volume)"
 }

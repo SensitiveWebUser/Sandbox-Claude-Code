@@ -76,7 +76,7 @@ setup() { scc_sandbox; }
   scc_used; rm "$SCC_STUB/volumes/scc-login"; echo > "$SCC_STUB/volumes/scc-home"
   run scc
   [ "$status" -eq 0 ]
-  logged 'migrate-v1.sh|scc-home:/mnt/home'
+  logged 'scc-home:/mnt/home -v scc-login:/mnt/login .*migrate-v1'
   [ -e "$SCC_STUB/volumes/scc-home" ]
   : > "$SCC_STUB/log"
   run scc; not_logged migrate-v1
@@ -165,4 +165,55 @@ scc_tty() { script -qec "bash '$SCC_ROOT/scc' $*" /dev/null < /dev/null; }
   local line; line="$(grep update-claude.sh "$SCC_STUB/log")"
   [[ "$line" == *"--dns 10.0.0.2 -e HTTPS_PROXY=http://p:1 --network=corp -v scc-claude"* ]]
   [[ "$line" != *secret* && "$line" != *TOKEN* && "$line" != *memory* ]]
+}
+
+@test "sign-in never uses the host's network, and keeps the firewall when it is on" {
+  scc_used
+  run scc login; [ "$status" -eq 0 ]; ran login; not_ran --network; not_ran SCC_FIREWALL=1
+  run scc --hardened login; ran SCC_FIREWALL=1; ran --read-only; not_ran --network
+  run scc login --profile work; ran scc-login-work:/home/node/.claude
+  SCC_DOCKER_ARGS="--network corp" run scc login; ran corp
+}
+
+@test "asking for sign-in help is not signing in" {
+  scc_used; rm "$SCC_STUB/volumes/scc-login"
+  run scc login --help; [ -e "$STATE/new-scc-login" ]
+  run scc login; [ ! -e "$STATE/new-scc-login" ]
+}
+
+@test "helper containers get no privileges beyond what they need" {
+  scc_used; rm "$SCC_STUB/volumes/scc-login"; echo > "$SCC_STUB/volumes/scc-home"; rm "$STATE/claude-checked"
+  run scc
+  local line n=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    [[ "$line" == *"--security-opt no-new-privileges:true --cap-drop ALL --pids-limit"* && "$line" != *--privileged* ]]
+    case "$line" in
+      *migrate-v1*)    [ "$(grep -o -- '--cap-add [A-Z_]*' <<< "$line" | tr '\n' ' ')" = "--cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER " ]
+                       [[ "$line" == *"--network none"* ]] ;;
+      *update-claude*) [[ "$line" != *--cap-add* ]] ;;
+    esac
+  done < <(grep dev.scc=helper "$SCC_STUB/log")
+  [ "$n" = 2 ]
+}
+
+@test "an interrupted reinstall is not mistaken for a finished one" {
+  scc_used; rm "$SCC_STUB/volumes/scc-claude"; echo update-claude > "$SCC_STUB/fail"
+  run scc; [ "$status" -ne 0 ]; [ ! -e "$STATE/claude-checked" ]
+}
+
+@test "add says so when the list cannot be saved, and keeps the old one" {
+  [ "$(id -u)" != 0 ] || skip "needs a normal user"
+  scc_used; run scc add htop; chmod 555 "$CONFIG"
+  run scc add nmap; chmod 755 "$CONFIG"
+  [ "$status" -ne 0 ]; [[ "$output" == *"could not save"* && "$output" != *"added"* ]]
+  [ "$(<"$CONFIG/packages")" = htop ]
+}
+
+@test "two adds at once do not lose a package" {
+  scc_used; mkdir -p "$HOME/bin2" "$CONFIG"
+  printf '#!/bin/bash\n[[ "$1" != build ]] || echo htop > "%s/packages"\nexec "%s" "$@"\n' \
+    "$CONFIG" "$BATS_TEST_DIRNAME/stubs/docker" > "$HOME/bin2/docker"; chmod +x "$HOME/bin2/docker"
+  PATH="$HOME/bin2:$PATH" run scc add nmap
+  [ "$status" -ne 0 ]; [[ "$output" == *"try again"* ]]; [ "$(<"$CONFIG/packages")" = htop ]
 }

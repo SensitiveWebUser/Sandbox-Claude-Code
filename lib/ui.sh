@@ -20,8 +20,10 @@ scc_err()  { printf '%sscc:%s %s\n' "$SCC_C_RED"    "$SCC_C_RESET" "$*" >&2; }
 scc_warn() { printf '%sscc:%s %s\n' "$SCC_C_YELLOW" "$SCC_C_RESET" "$*" >&2; }
 scc_info() { printf 'scc: %s\n' "$*" >&2; }
 
-scc_heading() { printf '%s%s%s\n' "$SCC_C_BOLD" "$*" "$SCC_C_RESET"; }
-scc_dim()     { printf '%s%s%s\n' "$SCC_C_DIM"  "$*" "$SCC_C_RESET"; }
+# These print to stdout, which can be a file while stderr is a terminal.
+scc_styled()  { if [[ -t 1 ]]; then printf '%s%s%s' "$1" "$2" "$SCC_C_RESET"; else printf '%s' "$2"; fi; }
+scc_heading() { scc_styled "$SCC_C_BOLD" "$*"; echo; }
+scc_dim()     { scc_styled "$SCC_C_DIM"  "$*"; echo; }
 
 # Ask a yes/no question on the terminal. Anything but yes, or no input, is no.
 scc_confirm() {

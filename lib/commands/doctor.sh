@@ -4,7 +4,7 @@
 # shellcheck disable=SC2154,SC2153
 
 scc_ok()  { printf '  ok    %s\n' "$*"; }
-scc_bad() { printf '  %sFIX%s   %s\n' "$SCC_C_RED" "$SCC_C_RESET" "$*"; SCC_DOCTOR_BAD=1; }
+scc_bad() { printf '  %s   %s\n' "$(scc_styled "$SCC_C_RED" FIX)" "$*"; SCC_DOCTOR_BAD=1; }
 
 # A throwaway session container without the project. Usage: <mode> <command...>
 scc_doctor_run() {
@@ -29,7 +29,8 @@ scc_doctor_docker() {
 }
 
 scc_doctor_install() {
-  if [[ "$(scc_image_kind "$IMAGE" || true)" != @(image|extra) ]] \
+  local kind; kind="$(scc_image_kind "$IMAGE" || true)"
+  if [[ "$kind" != image && "$kind" != extra ]] \
     || ! scc_volume_kind "$SCC_CLAUDE_VOLUME" >/dev/null; then
     scc_bad "the image or Claude Code is not installed yet: scc update"; return 1
   fi

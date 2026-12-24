@@ -59,17 +59,20 @@ scc_setup_show() {  # $1=all|project
   done
 }
 
-scc_setup_set() {  # $1=file $2=project|all $3=key $4=value
-  local prefix=SCC_PROJ_
-  [[ "$2" == project ]] || prefix=SCC_CFG_
-  scc_config_write "$1" "$3" "$4"
-  printf -v "$prefix$3" '%s' "$4"
+scc_setup_set() {  # $1=project|all $2=key $3=value
+  if [[ "$1" == project ]]; then
+    scc_project_write "$2" "$3"
+    printf -v "SCC_PROJ_$2" '%s' "$3"
+  else
+    scc_config_write "$SCC_CONFIG_FILE" "$2" "$3"
+    printf -v "SCC_CFG_$2" '%s' "$3"
+  fi
 }
 
-scc_setup_menu() {  # $1=file $2=project|all $3=title
-  local choice key
+scc_setup_menu() {  # $1=project|all $2=title
+  local choice key now next folder=""
   while true; do
-    echo; scc_heading "$3"; scc_setup_show "$2"; echo
+    echo; scc_heading "$2"; scc_setup_show "$1"; echo
     printf 'Number to change, Enter when done: '
     read -r choice || choice=""
     case "$choice" in
@@ -77,14 +80,18 @@ scc_setup_menu() {  # $1=file $2=project|all $3=title
       [1-9])
         key="${SCC_SETTINGS[$((choice - 1))]:-}"
         [[ -n "$key" ]] || continue
-        scc_setup_set "$1" "$2" "$key" "$(scc_setup_next "$key" "$(scc_setup_stored "$key" "$2")")" ;;
+        now="$(scc_setup_stored "$key" "$1")" next="$(scc_setup_next "$key" "$now")"
+        # Turning screenshots off and on again keeps the chosen folder.
+        [[ "$key:$now" != screenshots:*/* ]] || folder="$now"
+        [[ "$key:$next" != screenshots:on || -z "$folder" ]] || next="$folder"
+        scc_setup_set "$1" "$key" "$next" ;;
     esac
   done
   scc_info "saved. It applies the next time you run scc."
 }
 
 cmd_setup() {
-  local scope=project file title arg key val pairs=()
+  local scope=project title arg key val pairs=()
   for arg in "$@"; do
     case "$arg" in
       --all)     scope=all ;;
@@ -100,10 +107,10 @@ cmd_setup() {
 
   # There is no project to configure in the home directory.
   ! scc_in_home_or_above || scope=all
-  if [[ "$scope" == all ]]; then file="$SCC_CONFIG_FILE" title="Settings for all projects"
-  else file="$(scc_project_file)" title="Settings for $(basename "$PWD")"; fi
+  if [[ "$scope" == all ]]; then title="Settings for all projects"
+  else title="Settings for $(pwd -P)"; fi
 
-  if [[ ${#pairs[@]} -eq 0 && -t 0 ]]; then scc_setup_menu "$file" "$scope" "$title"; return 0; fi
-  for arg in ${pairs[@]+"${pairs[@]}"}; do scc_setup_set "$file" "$scope" "${arg%%=*}" "${arg#*=}"; done
+  if [[ ${#pairs[@]} -eq 0 && -t 0 ]]; then scc_setup_menu "$scope" "$title"; return 0; fi
+  for arg in ${pairs[@]+"${pairs[@]}"}; do scc_setup_set "$scope" "${arg%%=*}" "${arg#*=}"; done
   scc_heading "$title"; scc_setup_show "$scope"
 }

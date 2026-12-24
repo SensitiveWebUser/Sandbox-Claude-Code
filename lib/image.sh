@@ -17,8 +17,20 @@ scc_build() {
   [[ -f "$SCC_BUILD_DIR/Dockerfile" ]] || scc_die "no Dockerfile in $SCC_BUILD_DIR, please reinstall scc"
   scc_info "building $IMAGE, this can take 10 minutes or more"
   docker build --pull "$@" -t "$IMAGE" "$SCC_BUILD_DIR" >&2 || return 1
+  # Docker can print an empty line when it fails, and that would match any image.
+  local id; id="$(docker image inspect --format '{{.Id}}' "$IMAGE")" || id=""
+  if [[ -z "$id" ]]; then
+    scc_err "the build finished, but Docker did not keep the image. If you use a custom buildx builder, unset BUILDX_BUILDER."
+    return 1
+  fi
   mkdir -p "$SCC_STATE_DIR"
-  docker image inspect --format '{{.Id}}' "$IMAGE" >> "$SCC_STATE_DIR/built-locally"
+  printf '%s\n' "$id" >> "$SCC_STATE_DIR/built-locally"
+}
+
+# Did scc_build make the current image? If not, a local name is the user's own.
+scc_image_built_here() {
+  local id; id="$(docker image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null)" || return 1
+  grep -qxF -- "$id" "$SCC_STATE_DIR/built-locally" 2>/dev/null
 }
 
 # A name with a slash comes from a registry: pull it, or build it if that fails.

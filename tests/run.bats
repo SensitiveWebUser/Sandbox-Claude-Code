@@ -148,3 +148,126 @@ x" ]
   PATH=/usr/bin:/bin run scc version
   [ "$output" = "scc $(<"$SCC_ROOT/VERSION")" ]
 }
+
+@test "every command says when a 1.x firewall setting is lost" {
+  echo 'firewall = on' > .scc.conf
+  for cmd in "" shell; do
+    run scc $cmd
+    [[ "$output" == *"scc setup firewall=on"* ]]
+  done
+  run scc yolo; [[ "$output" == *"no longer used"* && "$output" != *"no effect"* ]]
+}
+
+@test "--hardened alone has the firewall, read-only, and a folder to run builds in" {
+  run scc --hardened
+  ran SCC_FIREWALL=1; ran --read-only; ran TMPDIR=/var/tmp
+}
+
+@test "docker_args cannot switch the firewall off" {
+  SCC_DOCKER_ARGS="-e SCC_FIREWALL=0" run scc --hardened
+  [ "$(grep '^SCC_FIREWALL=' "$SCC_STUB/run" | tail -n1)" = SCC_FIREWALL=1 ]
+}
+
+@test "file names in the project never become docker arguments" {
+  : > 'NO_PROXY=x --privileged --pid=host'; : > --privileged
+  for cmd in "" login shell; do
+    # shellcheck disable=SC2086
+    SCC_DOCKER_ARGS='-e NO_PROXY=* --label *' run scc $cmd
+    [ "$status" -eq 0 ]; ran 'NO_PROXY=*'; ran '*'; not_ran --privileged
+  done
+  not_logged privileged
+}
+
+# As host root, which a fake id pretends.
+as_root() {
+  mkdir -p "$HOME/rootbin"; printf '#!/bin/sh\necho 0\n' > "$HOME/rootbin/id"; chmod +x "$HOME/rootbin/id"
+  PATH="$HOME/rootbin:$PATH" run scc "$@"
+}
+
+@test "root is refused before anything is downloaded" {
+  rm -r "$SCC_STUB/volumes" "$SCC_STUB/images"
+  as_root; [ "$status" -ne 0 ]; [[ "$output" == *"refusing to run as root"* ]]
+  not_logged '^(pull|run|build|volume create)'
+}
+
+@test "root needs the override, and never gets a firewall it could remove" {
+  export SCC_ALLOW_ROOT=1
+  as_root; [ "$status" -eq 0 ]; ran SCC_ALLOW_ROOT=1
+  : > "$SCC_STUB/log"
+  as_root yolo; [ "$status" -ne 0 ]; [[ "$output" == *"runs as root"* ]]; not_logged '^run '
+}
+
+@test "sessions carry scc's label, and the login token goes by name only" {
+  CLAUDE_CODE_OAUTH_TOKEN=tok-secret run scc
+  ran dev.scc=run; ran CLAUDE_CODE_OAUTH_TOKEN; not_ran tok-secret
+}
+
+@test "refuses to share scc's own settings, program or state" {
+  mkdir -p "$CONFIG" "$HOME/.scc/lib" "$STATE" "$HOME/dotfiles"
+  for dir in .config .config/scc .scc .scc/lib .local .local/state/scc; do
+    cd "$HOME/$dir"; run scc
+    [ "$status" -ne 0 ]; [[ "$output" == *"scc's own settings"* ]]
+  done
+  cd "$HOME/dotfiles"; run scc; [ "$status" -eq 0 ]
+  : > scc.conf; ln -s "$HOME/dotfiles/scc.conf" "$CONFIG/config"
+  run scc; [ "$status" -ne 0 ]
+  SCC_ALLOW_ANY_DIR=1 run scc; [ "$status" -eq 0 ]
+}
+
+@test "refuses ~/.config even before scc has written anything there" {
+  rm -rf "$CONFIG"; mkdir -p "$HOME/.config"; cd "$HOME/.config"
+  run scc; [ "$status" -ne 0 ]
+}
+
+@test "a folder that is really a link says what is shared" {
+  mkdir "$HOME/.ssh"; ln -s ../.ssh api; cd api
+  run scc; [[ "$output" == *"gets this folder: $HOME/.ssh"* ]]
+}
+
+@test "a folder swapped while scc starts is not shared" {
+  mkdir sub "$HOME/bin2"; cd sub
+  printf '#!/bin/bash\nif [[ "$1 $2" == "image inspect" && ! -L "%s" ]]; then mv "%s" "%s.old"; ln -s "%s" "%s"; fi\nexec "%s" "$@"\n' \
+    "$PROJECT/sub" "$PROJECT/sub" "$PROJECT/sub" "$HOME" "$PROJECT/sub" "$BATS_TEST_DIRNAME/stubs/docker" > "$HOME/bin2/docker"
+  chmod +x "$HOME/bin2/docker"
+  PATH="$HOME/bin2:$PATH" run scc
+  [ "$status" -ne 0 ]; [[ "$output" == *"was replaced"* ]]; not_logged '^run '
+}
+
+@test "a volume of your own and --profile are not silently mixed" {
+  mkdir -p "$CONFIG"; echo 'volume = mine' > "$CONFIG/config"
+  run scc --profile work; [ "$status" -ne 0 ]; [[ "$output" == *"would not be used"* ]]
+  run scc; ran mine:/home/node
+}
+
+@test "Ctrl-C stops scc, also when docker handles it" {
+  mkdir "$HOME/bin2"; rm "$SCC_STUB/images"
+  printf '#!/bin/bash\necho "$*" >> "%s/calls"\nif [[ "$1" == pull ]]; then trap "exit 130" INT; kill -INT 0; sleep 5; fi\nexec "%s" "$@"\n' \
+    "$HOME" "$BATS_TEST_DIRNAME/stubs/docker" > "$HOME/bin2/docker"; chmod +x "$HOME/bin2/docker"
+  # Its own process group with the default signal handling, like in a terminal.
+  PATH="$HOME/bin2:$PATH" run script -qec "bash '$SCC_ROOT/scc'" /dev/null < /dev/null
+  grep -q '^pull' "$HOME/calls"; ! grep -q '^build' "$HOME/calls" || false
+}
+
+@test "redirected help has no colour codes" {
+  script -qec "bash '$SCC_ROOT/scc' help > '$HOME/out'" /dev/null < /dev/null
+  grep -q 'scc setup' "$HOME/out"; ! grep -q $'\033' "$HOME/out" || false
+}
+
+@test "the launcher avoids syntax that Bash 3.2 on macOS cannot read" {
+  # Extended patterns inside [[ ]] are a syntax error there, for every command.
+  ! grep -nE '\[\[.*[@!?*+]\([a-z*|]+\)' "$SCC_ROOT/scc" "$SCC_ROOT"/lib/*.sh "$SCC_ROOT"/lib/commands/*.sh || false
+}
+
+@test "refuses a folder above a checkout, but not the checkout itself" {
+  mkdir -p "$HOME/repos/scc"; cp -R "$SCC_ROOT"/{scc,VERSION,lib,image} "$HOME/repos/scc/"
+  cd "$HOME/repos"; run bash scc/scc; [ "$status" -ne 0 ]; [[ "$output" == *"scc's own"* ]]
+  cd scc; run bash ./scc; [ "$status" -eq 0 ]
+  cd image; run bash ../scc; [ "$status" -eq 0 ]
+}
+
+@test "refuses the folder that an installed launcher links to" {
+  bash "$SCC_ROOT/install.sh" >/dev/null; mkdir "$HOME/dotfiles"
+  mv "$HOME/.local/bin/scc" "$HOME/dotfiles/scc"; ln -s "$HOME/dotfiles/scc" "$HOME/.local/bin/scc"
+  cd "$HOME/dotfiles"; run "$HOME/.local/bin/scc"; [ "$status" -ne 0 ]; [[ "$output" == *"scc's own"* ]]
+  cd "$PROJECT"; run "$HOME/.local/bin/scc"; [ "$status" -eq 0 ]
+}

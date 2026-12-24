@@ -50,12 +50,14 @@ COPY --chmod=755 bin/ /usr/local/bin/
 RUN install -d -m 755 /etc/claude-code
 COPY --chmod=644 CLAUDE.md /etc/claude-code/CLAUDE.md
 
-# PATH is what root gets, also with `docker exec`: nothing the agent can write.
-# The entrypoint gives the agent SCC_USER_PATH. There /opt/claude comes first, so
-# nothing in the home volume can shadow the real CLI. npm -g goes to that volume,
+# PATH and HOME are what root gets, also with `docker exec`: nothing the agent can write.
+# The entrypoint gives the agent SCC_USER_PATH and SCC_USER_HOME. There /opt/claude comes first, so
+# nothing in the home volume shadows the real CLI (a login shell can still put
+# ~/.local/bin first, through the agent's own ~/.profile). npm -g goes to that volume,
 # so it needs no root and persists. scc updates Claude itself: the install is
 # mounted read-only in normal runs.
-ENV HOME=/home/node \
+ENV HOME=/root \
+    SCC_USER_HOME=/home/node \
     LANG=C.UTF-8 \
     CLAUDE_CONFIG_DIR=/home/node/.claude \
     DISABLE_UPDATES=1 \

@@ -9,7 +9,7 @@ STATE="$DIR/.claude.json"
 kept=""
 if [[ -f "$STATE" && ! -L "$STATE" ]]; then
     kept="$(jq '{hasCompletedOnboarding: true}
-        + with_entries(select(.key | IN("oauthAccount", "userID")))' "$STATE")" \
+        + with_entries(select(.key | IN("oauthAccount", "userID", "primaryApiKey", "customApiKeyResponses")))' "$STATE")" \
         || kept='{"hasCompletedOnboarding": true}'   # damaged, so start over
     owner="$(stat -c %u:%g "$STATE")"
 fi
