@@ -34,9 +34,10 @@ scc_base_args() {
   fi
   if [[ "${SCC_HARDENED:-0}" == 1 ]]; then
     # Go and cargo run what they build in the temporary folder, and /tmp is noexec.
+    # Docker makes every tmpfs noexec unless told otherwise.
     ARGS+=(--read-only -e TMPDIR=/var/tmp
            --tmpfs "/tmp:rw,nosuid,nodev,noexec"
-           --tmpfs "/var/tmp:rw,nosuid,nodev"
+           --tmpfs "/var/tmp:rw,exec,nosuid,nodev"
            --tmpfs "/run:rw,nosuid,nodev")
   fi
   if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then ARGS+=(-e CLAUDE_CODE_OAUTH_TOKEN); fi
