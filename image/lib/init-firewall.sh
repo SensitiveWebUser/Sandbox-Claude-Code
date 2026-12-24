@@ -21,7 +21,20 @@ read -ra EXTRA_DOMAINS <<< "${EXTRA//,/ }"
 
 die() { echo "scc-firewall: ERROR: $*" >&2; exit 1; }
 
+[[ " ${EXTRA_DOMAINS[*]-} " != *" example.com "* ]] \
+    || die "example.com cannot be in extra_domains, it is used to test that the firewall blocks"
+
 echo "scc-firewall: configuring default-deny egress..." >&2
+
+# On a user-defined network Docker lists only its own resolver, which asks the real
+# ones from in here. It names those in a comment: # ExtServers: [host(127.0.0.53) 10.0.0.2]
+nameservers() {
+    local conf="${SCC_RESOLV_CONF:-/etc/resolv.conf}"
+    {
+        awk '/^nameserver[ \t]/ {print $2}' "$conf"
+        sed -n 's/^# ExtServers: \[\(.*\)\].*/\1/p' "$conf" | tr ' ' '\n'
+    } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true
+}
 
 # Policies are still ACCEPT here, so the lookups below work.
 iptables -F
@@ -53,7 +66,7 @@ iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 while read -r ns; do
     iptables -A OUTPUT -d "$ns" -p udp --dport 53 -j ACCEPT
     iptables -A OUTPUT -d "$ns" -p tcp --dport 53 -j ACCEPT
-done < <(awk '/^nameserver[ \t]/ {print $2}' /etc/resolv.conf | grep -v ':' || true)
+done < <(nameservers)
 
 # The host's own address on the bridge, so the user can open a dev server.
 GATEWAY="$(ip -4 route show default | awk '{print $3; exit}')"
@@ -67,24 +80,29 @@ iptables -P INPUT   DROP
 iptables -P FORWARD DROP
 iptables -P OUTPUT  DROP
 
-# IPv6 is closed entirely. Any interface besides loopback means it is in use, so
-# failing to close it must abort.
-if grep -qv ' lo$' /proc/net/if_inet6 2>/dev/null; then
-    # Joined with &&, because set -e does not apply inside a group before ||.
-    {
-        ip6tables -F \
-            && ip6tables -A INPUT  -i lo -j ACCEPT \
-            && ip6tables -A OUTPUT -o lo -j ACCEPT \
-            && ip6tables -P INPUT   DROP \
-            && ip6tables -P FORWARD DROP \
-            && ip6tables -P OUTPUT  DROP
-    } || die "could not close IPv6"
+# IPv6 is closed entirely, also when it is not in use yet: the container can be
+# connected to an IPv6 network later. Any interface besides loopback means it is
+# in use, so failing to close it must abort.
+close_ipv6() {   # joined with &&, because set -e does not apply before ||
+    ip6tables -F \
+        && ip6tables -A INPUT  -i lo -j ACCEPT \
+        && ip6tables -A OUTPUT -o lo -j ACCEPT \
+        && ip6tables -P INPUT   DROP \
+        && ip6tables -P FORWARD DROP \
+        && ip6tables -P OUTPUT  DROP
+}
+if ! ERR="$(close_ipv6 2>&1)"; then
+    if grep -qv ' lo$' /proc/net/if_inet6 2>/dev/null; then die "could not close IPv6: $ERR"; fi
+    # Without this file the kernel has no IPv6 at all.
+    [[ ! -e /proc/net/if_inet6 ]] \
+        || echo "scc-firewall: warning: IPv6 is not in use and could not be closed. Do not connect this container to an IPv6 network" >&2
 fi
 
 # Verify both directions. github.com rather than its API, which is rate limited.
 curl -fsS --max-time 10 -o /dev/null https://github.com \
     || die "github.com is unreachable after setup"
-if curl -fsS --max-time 5 -o /dev/null https://example.com 2>/dev/null; then
+# Without -f: an HTTP error is also an answer.
+if curl -sS --max-time 5 -o /dev/null https://example.com 2>/dev/null; then
     die "egress is NOT blocked (example.com is reachable)"
 fi
 echo "scc-firewall: active (Claude, GitHub, npm, PyPI, crates.io, Go, NuGet + extras)" >&2

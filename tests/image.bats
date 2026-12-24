@@ -4,6 +4,7 @@
 load helpers
 
 setup() {
+  unset "${!SCC_@}" HOST_UID HOST_GID; SCC_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
   LIB="$SCC_ROOT/image/lib"
   T="$BATS_TEST_TMPDIR"; mkdir -p "$T/bin"
 }
@@ -195,4 +196,133 @@ run_fetch() {
     [ "$(grep -cE "^${name}_SHA256_(amd64|arm64)=[0-9a-f]{64}$" "$SCC_ROOT/image/versions.env")" = 2 ]
   done
   [ "$(grep -cE '^DOTNET_SHA512_(amd64|arm64)=[0-9a-f]{128}$' "$SCC_ROOT/image/versions.env")" = 2 ]
+}
+
+# Runs a copy of the entrypoint as if by root, with every system path below $T.
+# chown and gosu only write down what they were asked, and gosu runs the command.
+run_entrypoint() {
+  mkdir -p "$T/etc" "$T/lib" "$T/node/.claude/a" "$T/node/b/c"
+  echo 'node:x:1000:1000::/home/node:/bin/bash' > "$T/etc/passwd"; echo 'node:x:1000:' > "$T/etc/group"
+  fake id 'echo 0'; fake ip ':'
+  fake chown 'shift 2; for f; do echo "chown $f"; case "$f" in */stuck) exit 1 ;; esac; done >> "$LOG"'
+  fake gosu 'echo "gosu $*" >> "$LOG"; shift; exec "$@"'
+  printf '#!/bin/sh\necho "seed HOME=$HOME" >> "$LOG"\n' > "$T/lib/seed-home.sh"
+  printf '#!/bin/sh\necho firewall >> "$LOG"\n' > "$T/lib/init-firewall.sh"; chmod +x "$T/lib/"*
+  sed -e "s|^export PATH=/usr/local/sbin.*|export PATH=\"$T/bin:$PATH\"|" -e "s|/usr/local/lib/scc|$T/lib|g" \
+    -e "s|/usr/sbin/gosu|gosu|g" -e "s|/home/node|$T/node|g" -e "s|/etc/|$T/etc/|g" "$LIB/entrypoint.sh" > "$T/entrypoint.sh"
+  LOG="$T/log" SCC_USER_HOME="$T/node" SCC_USER_PATH="$T/bin:$PATH" run sh "$T/entrypoint.sh" "$@"
+}
+
+@test "the agent gets its own user, home and nothing as root" {
+  HOST_UID=501 HOST_GID=20 run_entrypoint sh -c 'echo "HOME=$HOME"'
+  [ "$status" -eq 0 ]; [ "$output" = "HOME=$T/node" ]
+  grep -q '^node:x:501:20:' "$T/etc/passwd"; grep -q '^node:x:20:' "$T/etc/group"
+  grep -q "^gosu node env HOME=$T/node $T/lib/seed-home.sh" "$T/log"
+  grep -q "^gosu node /usr/bin/env HOME=$T/node sh" "$T/log"
+}
+
+@test "with a read-only system the agent still gets its home" {
+  fake touch 'exit 1'
+  HOST_UID=501 HOST_GID=20 run_entrypoint true
+  [ "$status" -eq 0 ]; grep -q "^gosu 501:20 /usr/bin/env HOME=$T/node true" "$T/log"
+}
+
+@test "the entrypoint refuses root, and root with a firewall even when allowed" {
+  HOST_UID=0 run_entrypoint echo ran; [ "$status" -ne 0 ]; [[ "$output" != *ran* ]]
+  SCC_ALLOW_ROOT=1 HOST_UID=0 HOST_GID=0 run_entrypoint echo ran; [ "$status" -eq 0 ]
+  rm "$T/log"
+  SCC_FIREWALL=1 SCC_ALLOW_ROOT=1 HOST_UID=0 run_entrypoint echo ran; [ "$status" -ne 0 ]; [ ! -e "$T/log" ]
+}
+
+@test "the firewall is up before the agent starts" {
+  SCC_FIREWALL=1 HOST_UID=501 run_entrypoint true
+  [ "$(grep -n '^firewall' "$T/log" | cut -d: -f1)" -lt "$(grep -n '^gosu' "$T/log" | head -n1 | cut -d: -f1)" ]
+}
+
+@test "an interrupted ownership fix is repeated, because the top folder comes last" {
+  HOST_UID=4242 run_entrypoint true
+  grep -qx "chown $T/node/b/c" "$T/log"; [ "$(grep '^chown' "$T/log" | tail -n1)" = "chown $T/node" ]
+}
+
+@test "a file whose owner cannot be changed does not stop scc" {
+  mkdir -p "$T/node"; : > "$T/node/stuck"
+  HOST_UID=4242 run_entrypoint echo ran
+  [ "$status" -eq 0 ]; [[ "$output" == *"keep their old owner"*ran* ]]
+  [ "$(grep '^chown' "$T/log" | tail -n1)" = "chown $T/node" ]
+}
+
+# Runs the firewall script with fake tools, on a machine where IPv6 is ($1=0) or
+# is not ($1=1) in use.
+run_firewall() {
+  local tool
+  fake iptables 'echo "v4 $*" >> "$LOG"'
+  for tool in ipset dig ip jq; do fake "$tool" ':'; done
+  fake jq 'echo 192.0.2.0/24'
+  # OPEN=1: the rules do not work. DOWN=1: nothing is reachable any more.
+  fake curl 'case "$*" in *example.com*) [ -n "$OPEN" ] || exit 7 ;; *//github.com*) [ -z "$DOWN" ] || exit 7 ;; esac'
+  fake grep "case \"\$*\" in *if_inet6*) exit $1 ;; esac; exec /usr/bin/grep \"\$@\""
+  LOG="$T/log" PATH="$T/bin:$PATH" run bash "$LIB/init-firewall.sh"
+}
+
+@test "the firewall closes IPv6 also when it is not in use yet" {
+  fake ip6tables 'echo "$*" >> "$LOG"'
+  run_firewall 1
+  [ "$status" -eq 0 ]; grep -qx -- '-P OUTPUT DROP' "$T/log"
+}
+
+@test "the firewall aborts if IPv6 is in use and cannot be closed" {
+  fake ip6tables 'exit 3'
+  run_firewall 0; [ "$status" -ne 0 ]; [[ "$output" == *"could not close IPv6"* ]]
+  run_firewall 1; [ "$status" -eq 0 ]
+}
+
+@test "the firewall aborts when it does not block, or blocks too much" {
+  fake ip6tables ':'
+  run_firewall 1; [ "$status" -eq 0 ]
+  OPEN=1 run_firewall 1; [ "$status" -ne 0 ]; [[ "$output" == *"NOT blocked"* ]]
+  DOWN=1 run_firewall 1; [ "$status" -ne 0 ]; [[ "$output" == *"unreachable"* ]]
+  FIREWALL_EXTRA_DOMAINS=a.b,example.com run_firewall 1; [ "$status" -ne 0 ]
+}
+
+@test "DNS works on a network with Docker's own resolver, and only there" {
+  fake ip6tables ':'
+  printf 'nameserver 127.0.0.11\n# ExtServers: [host(127.0.0.53) 10.0.0.2 fd00::1]\n' > "$T/resolv"
+  SCC_RESOLV_CONF="$T/resolv" run_firewall 1
+  [ "$status" -eq 0 ]
+  [ "$(grep -oE -- '-d [0-9.]+ -p udp' "$T/log" | tr '\n' ' ')" = "-d 10.0.0.2 -p udp -d 127.0.0.11 -p udp " ]
+}
+
+@test "updating Claude keeps the version that was current, not a withdrawn newer one" {
+  claude_root 2.1.10 2.1.9
+  fake curl 'echo 9.0.0'
+  SCC_PRUNE=1 PATH="$T/bin:$PATH" SCC_CLAUDE_ROOT="$R" run bash "$LIB/update-claude.sh"
+  [ "$(ls "$R/.local/share/claude/versions" | tr '\n' ' ')" = "2.1.9 9.0.0 " ]
+}
+
+@test "a Claude update that changes nothing is not a success" {
+  claude_root 2.1.10; printf '#!/bin/sh\n' > "$R/.local/share/claude/versions/2.1.10"
+  fake curl 'echo 2.1.11'
+  PATH="$T/bin:$PATH" SCC_CLAUDE_ROOT="$R" run bash "$LIB/update-claude.sh"
+  [ "$status" -ne 0 ]; [[ "$output" == *"left 2.1.10"* ]]
+}
+
+@test "clearing chats keeps a sign-in with an API key" {
+  mkdir -p "$T/l"; echo '{"primaryApiKey":"sk","projects":{}}' > "$T/l/.claude.json"
+  run bash "$LIB/clear-login.sh" "$T/l"; [ "$(jq -r .primaryApiKey "$T/l/.claude.json")" = sk ]
+}
+
+@test "a screenshot saved into .scc/ by path still gets a folder git ignores" {
+  mkdir -p "$T/p" "$T/mods/playwright"; cd "$T/p"; git init -q .
+  echo 'exports.devices = {}; const page = new Proxy({}, { get: (_, k) => k === "screenshot" ? async (o) => require("fs").writeFileSync(o.path, "x") : async () => undefined });
+    exports.chromium = { launch: async () => ({ newPage: async () => ({ on() {}, goto: page.goto, waitForLoadState: page.x, screenshot: page.screenshot }), close: page.x }) };' > "$T/mods/playwright/index.js"
+  SCC_PROJECT="$PWD" NODE_PATH="$T/mods" PATH="$SCC_ROOT/image/bin:$PATH" run node "$LIB/shot.js" about:blank .scc/home.png
+  [ "$status" -eq 0 ]; [ -e .scc/home.png ]; [ -e .scc/.made-by-scc ]; [ -z "$(git status --porcelain)" ]
+}
+
+@test "docker exec as root reads nothing from the agent's home" {
+  grep -qE '^ENV HOME=/root ' "$SCC_ROOT/image/Dockerfile"; grep -qE ' SCC_USER_HOME=/home/node ' "$SCC_ROOT/image/Dockerfile"
+}
+
+@test "third-party workflow actions are pinned to a commit" {
+  ! grep -rhE '^ *- uses:' "$SCC_ROOT/.github/workflows" | grep -vE '@[0-9a-f]{40}( |$)' || false
 }

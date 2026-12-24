@@ -63,10 +63,15 @@ scc_update_target() {  # $1=repo
 }
 
 scc_update_image() {  # $1=1 to build it here
-  if [[ "$1" == 1 || "$IMAGE" != */* ]]; then
-    scc_build --no-cache || scc_die "the image did not build, your current one still works"
-  elif ! docker pull "$IMAGE" >&2; then
-    scc_warn "could not download $IMAGE"
+  if [[ "$1" == 1 ]] || { [[ "$IMAGE" != */* ]] && scc_image_built_here; }; then
+    if ! scc_build --no-cache; then
+      ! scc_image_kind "$IMAGE" >/dev/null || scc_die "the image did not build, your current one still works"
+      scc_die "the image did not build, see the errors above"
+    fi
+  elif [[ "$IMAGE" == */* ]]; then
+    docker pull "$IMAGE" >&2 || scc_warn "could not download $IMAGE"
+  elif scc_image_kind "$IMAGE" >/dev/null; then
+    scc_info "image:  $IMAGE is your own build, so scc leaves it as it is"
   fi
   scc_prepare_image
   scc_remove_old_images

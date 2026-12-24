@@ -38,17 +38,18 @@ Anything that is not one of these goes straight to `claude`, for example `scc -c
 | `scc doctor` | Find problems and how to fix them |
 | `scc reset` | Like new, but still signed in |
 | `scc uninstall` | Remove everything scc ever created |
+| `scc help` / `scc version` | Also `-h`, `--help`, `-V` and `--version`. For Claude's own: `scc -- --help` |
 
 Three flags go before the arguments for claude:
 
-- `--hardened`: read-only system and firewall on, for code you do not trust.
+- `--hardened`: read-only system and firewall on. For code you do not trust, add a profile of its own: `scc --hardened --profile untrusted`.
 - `--profile NAME`: a separate login, chats and tools, for example `scc --profile work`.
 - `--`: pass everything after it to claude as it is.
 
 ## What is inside
 
 - **Languages:** Node (with npm and pnpm), Bun, .NET, Go, Rust, Python (with `uv`), C and C++. Node and .NET are the newest LTS, the others the newest stable release. Exact versions are in [`versions.env`](./image/versions.env).
-- **Browser:** headless Chromium with Playwright. `shot <url>` takes a screenshot, `scc-browser script.js` runs a Playwright script.
+- **Browser:** headless Chromium with Playwright. `shot <url>` takes a screenshot, `scc-browser script.cjs` runs a Playwright script.
 - **Tools:** `gh`, `git`, `rg`, `fd`, `fzf`, `jq`, `yq`, `tmux`, `cmake`, `shellcheck`, `bats`, ImageMagick, ffmpeg, pandoc, PDF tools, `sqlite3`, `psql`, `redis-cli` and more.
 - **Telemetry is off** for Claude Code, .NET, Go and other tools that document a switch for it.
 
@@ -77,11 +78,11 @@ A few rarely needed keys go in `~/.config/scc/config` by hand:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `extra_domains` | | Hosts the firewall also allows: `example.com,cdn.example.com` |
-| `docker_args` | | Extra `docker run` arguments: `--memory 8g`. DNS, network and proxy ones also apply when Claude Code is downloaded |
-| `profile` | | Profile to use by default |
+| `extra_domains` | | Hosts the firewall also allows: `api.mycompany.com,cdn.mycompany.com` |
+| `docker_args` | | Extra `docker run` arguments: `--memory 8g`. DNS, network and proxy ones also apply when Claude Code is downloaded. Can also undo any limit scc sets, for example with `--privileged` |
+| `profile` | | Profile to use by default. Not together with `volume` |
 | `pids_limit` | `2048` | Most processes the sandbox may start |
-| `image`, `volume` | | Use another image or home volume |
+| `image`, `volume` | | Use another image or home volume. `scc update` leaves an image you built yourself alone if its name has no slash, unless you add `--build`. A name with a slash is downloaded |
 
 Later wins: defaults, all projects, this project, environment, flags.
 
@@ -130,7 +131,7 @@ flowchart LR
 
 **Shared with the sandbox:** the current folder (read-write, at the same path), your `~/.gitconfig` (read-only), and what you turn on in `scc setup`. Not your SSH keys, the rest of your home, your environment or any credentials. scc refuses to run in your home directory, or in any folder that contains it.
 
-**Limits on every run:** all Linux capabilities dropped except the six the startup needs, `no-new-privileges`, a process limit, no `sudo`, no setuid programs, and the agent never runs as root.
+**Limits on every run:** all Linux capabilities dropped except the six the startup needs, plus two network ones while the firewall is on (the startup uses them to set it up, the agent does not get them), `no-new-privileges`, a process limit, no `sudo`, no setuid programs, and the agent never runs as root.
 
 **Three volumes keep state:**
 
@@ -148,13 +149,20 @@ It lowers the risk of data leaving, it does not remove it. GitHub and the packag
 
 ### Honest limits
 
-A container is not a virtual machine: the kernel is shared, so scc protects against a misbehaving agent, not against a kernel exploit. `yolo` is *bounded*, not harmless: the agent can still change your project and use whatever network and accounts you gave it, so review its work before you push. Chromium runs without its own sandbox, so the container is the only boundary around pages it opens. `scc login` uses host networking while you sign in.
+A container is not a virtual machine: the kernel is shared, so scc protects against a misbehaving agent, not against a kernel exploit. `yolo` is *bounded*, not harmless: the agent can still change your project and use whatever network and accounts you gave it, so review its work before you push. Chromium runs without its own sandbox, so the container is the only boundary around pages it opens.
+
+Projects are not separated from each other: every session with the same profile shares one login, its chats and the installed tools. An agent in one project can read the chats of another, and can leave a tool or a Claude hook that runs in your next session, which may have no firewall or may have your GitHub token. Use `--profile` to keep them apart.
+
+What the agent writes into your project can also run on your own machine later: git hooks and `.git/config`, `.envrc`, editor tasks, build scripts. With code you do not trust, look at those before you use git or open the project outside the sandbox.
+
+With `--hardened` and a user ID other than 1000, `ssh` does not work in the sandbox, so use git over https there. Running scc as root (`SCC_ALLOW_ROOT=1`) works only without the firewall, because root could switch it off.
 
 ### Troubleshooting
 
 Start with `scc doctor`. Beyond that:
 
-- **Sign-in does not finish in the browser:** run `claude setup-token` on a machine with a browser and set `CLAUDE_CODE_OAUTH_TOKEN`.
+- **The browser shows a code after you sign in:** paste it into the terminal. The sandbox has its own network, so the browser cannot reach it.
+- **Sign-in still does not work:** run `claude setup-token` on a machine with a browser and set `CLAUDE_CODE_OAUTH_TOKEN`.
 - **No DNS in containers:** put `{"dns": ["1.1.1.1", "9.9.9.9"]}` in `/etc/docker/daemon.json` and restart Docker.
 - **Rust with a pinned toolchain or extra target:** with the firewall on, first allow `static.rust-lang.org` in `extra_domains`.
 - **A project's own Playwright finds no browser:** run `npx playwright install chromium` in the sandbox. With the firewall on, first allow `cdn.playwright.dev` in `extra_domains`.

@@ -56,23 +56,27 @@ cmd_reset() {
 
   local homes logins packages images
   homes="$(scc_list_volumes home)"
-  scc_each_line "$homes" scc_reset_save_login
-  logins="$(scc_list_volumes login)"
   packages="$(scc_packages)"
+  # With an image of your own set, the default one looks old. But this forgets that
+  # setting, so the next run needs it.
   images="$(scc_old_images)"
+  images="$(grep -vxF -- "$SCC_DEFAULT_IMAGE" <<< "$images" || true)"
 
   scc_heading "scc reset will remove:"
-  scc_each_line "$homes" printf '  tools and caches:  %s\n'
+  scc_each_line "$homes" scc_describe_volume '  tools and caches:  %s\n'
   [[ -z "$packages" ]] || echo "  extra packages:    ${packages//$'\n'/ }"
   scc_each_line "$images" printf '  old image:         %s\n'
   [[ ! -e "$SCC_CONFIG_FILE" ]] || echo "  settings:          $SCC_CONFIG_FILE"
   [[ ! -d "$SCC_CONFIG_DIR/projects" ]] || echo "  project settings:  $SCC_CONFIG_DIR/projects"
+  [[ "$chats" != yes ]] || echo "  chats, settings and plugins of Claude, in every profile"
   scc_dim "Your login, Claude Code, the built-in tools and your projects stay."
   if [[ "$yes" == 0 ]]; then
     scc_confirm "reset scc?" || scc_die "cancelled, nothing was removed"
     if [[ "$chats" == ask ]] && scc_confirm "also clear Claude's chats, settings and plugins?"; then chats=yes; fi
   fi
 
+  scc_each_line "$homes" scc_reset_save_login
+  logins="$(scc_list_volumes login)"   # after the move, which can add some
   scc_each_line "$homes" scc_reset_volume
   [[ "$chats" != yes ]] || scc_each_line "$logins" scc_reset_chats
   scc_reset_settings

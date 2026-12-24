@@ -48,9 +48,11 @@ if (fs.existsSync(target)) url = pathToFileURL(path.resolve(target)).href;
 // Without a scheme it is a host, and scc:3000 is a host and port.
 else if (!/^([a-z][a-z0-9+.-]*:\/\/|(about|data|file):)/i.test(target)) url = `http://${target}`;
 
-const output = name.includes('/')
-  ? path.resolve(name)
-  : path.join(execFileSync('scc-outdir', { encoding: 'utf8' }).trim(), name);
+const outdir = path.join(process.env.SCC_PROJECT || process.cwd(), '.scc');
+let output = path.resolve(name);
+if (!name.includes('/')) output = path.join(outdir, name);
+// scc-outdir creates it, with the files that keep it out of git.
+if (output.startsWith(outdir + path.sep)) execFileSync('scc-outdir');
 
 (async () => {
   const { chromium, devices } = require('playwright');

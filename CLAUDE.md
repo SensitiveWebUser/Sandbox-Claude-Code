@@ -85,11 +85,11 @@ docker build -t scc:ci image && SCC_IMAGE=scc:ci bash tests/e2e.sh   # refuses i
 The security properties the project exists to provide. `AGENTS.md` §3 states them as hard rules. The summary:
 
 - **Least privilege**: `--cap-drop ALL` plus six caps (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL), and NET_ADMIN + NET_RAW only with the firewall. `no-new-privileges`, `--pids-limit`, `--init`, no `sudo`, never uid 0.
-- **Only the current directory is mounted**, plus `~/.gitconfig` read-only and scc's volumes. Anything else is a choice in `scc setup`, off by default and announced. `scc_guard_workdir` refuses `$HOME` and every directory that contains it.
+- **Only the current directory is mounted**, plus `~/.gitconfig` read-only and scc's volumes. Anything else is a choice in `scc setup`, off by default and announced. `scc_guard_workdir` refuses `$HOME` and every directory that contains it, and any that holds scc's own settings or program.
 - **Firewall**: off for `scc`, on for `scc yolo`, always on with `--hardened`. It fails closed: the entrypoint aborts if it is not root, the script verifies both directions, IPv6 is closed, and an unknown setting means on.
 - **Root never trusts agent-writable files**: fixed `PATH` and `HOME` in the entrypoint until privileges are dropped.
 - **Integrations grant capability, never secrets**: no private key ever enters the container.
-- Reserved subcommands: `yolo`, `remote`, `shell`, `setup`, `add`, `remove`, `login`, `update`, `doctor`, `reset`, `uninstall`, `version`, `help`, plus `--version`/`-V` and the retired 1.x names. Anything else, and everything after `--`, goes to `claude`.
+- Reserved subcommands: `yolo`, `remote`, `shell`, `setup`, `add`, `remove`, `login`, `update`, `doctor`, `reset`, `uninstall`, `version`, `help`, plus `--version`/`-V`, `--help`/`-h` and the retired 1.x names. Anything else, and everything after `--`, goes to `claude`.
 
 ## Key env vars (all optional)
 

@@ -21,7 +21,7 @@ Every change MUST leave `scc` **safe by default** and **zero-config on the happy
 
 2.1. The launcher stays **pure Bash**. Do **not** rewrite it in another language without an explicit decision recorded in `CLAUDE.md`.
 2.2. New launcher logic MUST go into a single-purpose module under `lib/` (see the target layout in `CLAUDE.md`). `scc` at the top level stays a thin dispatcher. One responsibility per file.
-2.3. Subcommands MUST be additive and MUST NOT change the behavior of existing ones. The reserved names are `yolo`, `remote`, `shell`, `setup`, `add`, `remove`, `login`, `update`, `doctor`, `reset`, `uninstall`, `version`, `help` (plus `--version`/`-V`), and until 3.0 the retired 1.x names, which print their replacement. Everything else passes straight to `claude`, and `--` passes everything. Preserve that. Reserving a new name requires updating this list, `CLAUDE.md`, the README, and `help` in the same change (§7.2).
+2.3. Subcommands MUST be additive and MUST NOT change the behavior of existing ones. The reserved names are `yolo`, `remote`, `shell`, `setup`, `add`, `remove`, `login`, `update`, `doctor`, `reset`, `uninstall`, `version`, `help` (plus `--version`/`-V` and `--help`/`-h`), and until 3.0 the retired 1.x names, which print their replacement. Everything else passes straight to `claude`, and `--` passes everything. Preserve that. Reserving a new name requires updating this list, `CLAUDE.md`, the README, and `help` in the same change (§7.2).
 2.4. Extension points (tool versions, extra packages, profiles, settings) MUST be data-driven where possible, so adding one is adding data, not editing core control flow.
 
 ## 3. Security invariants: NEVER weaken these

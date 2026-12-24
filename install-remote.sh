@@ -49,14 +49,13 @@ if [[ -z "${SCC_TARBALL_URL:-}" && "$SCC_REPO" == "OWNER/REPO" ]]; then
   die "no repo configured: set SCC_REPO=owner/repo (or SCC_TARBALL_URL)"
 fi
 
-# Resolve "latest" to a concrete tag via the GitHub API (no jq dependency).
+# Resolve "latest" from where GitHub redirects to: no JSON, and no API rate limit.
 if [[ -z "${SCC_TARBALL_URL:-}" && "$SCC_VERSION" == "latest" ]]; then
   say "resolving latest release of $SCC_REPO ..."
-  SCC_VERSION="$(
-    curl -fsSL "https://api.github.com/repos/$SCC_REPO/releases/latest" \
-      | grep -m1 '"tag_name"' | cut -d'"' -f4
-  )" || die "could not query the latest release of $SCC_REPO"
-  [[ -n "$SCC_VERSION" ]] || die "no releases found for $SCC_REPO"
+  LATEST="$(curl -fsSIL -o /dev/null -w '%{url_effective}' "https://github.com/$SCC_REPO/releases/latest")" \
+    || die "could not query the latest release of $SCC_REPO"
+  [[ "$LATEST" == */tag/v* ]] || die "no releases found for $SCC_REPO"
+  SCC_VERSION="${LATEST##*/}"
 fi
 
 TARBALL_URL="${SCC_TARBALL_URL:-https://github.com/$SCC_REPO/archive/refs/tags/$SCC_VERSION.tar.gz}"

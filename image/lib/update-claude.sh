@@ -37,16 +37,20 @@ if [[ "$old" == none || "$broken" == 1 ]]; then
     bash "$SCRATCH/install.sh" latest >&2
 elif [[ "$old" != "$latest" ]]; then
     "$BIN" install latest --force >&2
+    [[ "$(installed)" != "$old" ]] || die "Claude Code $latest is out, but the update left $old in place"
 fi
 
 "$BIN" --version >/dev/null || die "the installed Claude Code does not run"
 new="$(installed)"
 
-# Keep the current version and the one before it. The launcher asks for this only
+# Keep the current version and the one before it, which a session that is just
+# starting may still use. The launcher asks for this only
 # while no session is open, because a session breaks if its version disappears.
 if [[ "${SCC_PRUNE:-0}" == 1 ]]; then
+    skip=1   # without an update, the newest other one counts as the one before
+    if [[ "$old" != "$new" && -e "$VERSIONS/$old" ]]; then skip=0; fi
     find "$VERSIONS" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' \
-        | { grep -vxF "$new" || true; } | sort -rV | tail -n +2 \
+        | { grep -vxF -e "$new" -e "$old" || true; } | sort -rV | tail -n "+$((skip + 1))" \
         | while IFS= read -r stale; do rm -f "${VERSIONS:?}/$stale"; done
 fi
 rm -rf "$ROOT/.claude" "$ROOT/.cache"
